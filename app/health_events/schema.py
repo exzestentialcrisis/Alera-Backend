@@ -96,6 +96,19 @@ class HealthEventResponse(HealthEventCreate):
     }
 
 
+class PatientVitalHistoryItem(BaseModel):
+    event_id: UUID
+    recorded_at: datetime
+    value: float
+
+
+class PatientVitalHistoryResponse(BaseModel):
+    metric_type: MetricType
+    unit: str
+    items: list[PatientVitalHistoryItem]
+    next_cursor: str | None
+
+
 class VitalTrendRange(str, Enum):
     DAY = "24h"
     WEEK = "7d"
