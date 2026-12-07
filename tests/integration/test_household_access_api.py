@@ -26,7 +26,8 @@ pytestmark = pytest.mark.integration
 def api_app(db_session):
     app = create_app(
         Settings(
-            environment="testing", database_url=None, alera_jwt_secret="test-secret"
+            environment="testing", database_url=None, alera_jwt_secret="test-secret",
+            allow_legacy_test_actor=True
         )
     )
 
@@ -177,7 +178,8 @@ def test_access_code_permissions_hashing_replacement_and_revocation(
         ).status_code
         == 403
     )
-    first = request(api_app, "POST", path, headers=headers(admin, bearer=True), json={})
+    assert request(api_app, "POST", path, headers=headers(admin, bearer=True), json={}).status_code == 403
+    first = request(api_app, "POST", path, headers=headers(caregiver, bearer=True), json={})
     assert first.status_code == 201
     plaintext = first.json()["access_code"]
     stored = db_session.get(PatientAccessCode, first.json()["access_code_id"])
@@ -226,22 +228,26 @@ def test_access_code_validity_states(db_session, patient):
 
 
 def test_archived_patient_and_disabled_actor_cannot_manage_codes(api_app, db_session):
-    admin, _, patient, _ = build_household(db_session, "Home")
+    admin, household, patient, _ = build_household(db_session, "Home")
+    caregiver = User(full_name="Assigned caregiver", role=UserRole.CAREGIVER)
+    db_session.add(caregiver)
+    db_session.commit()
+    assert assign(api_app, admin, household, caregiver, patient).status_code == 201
     patient.archived_at = datetime.now(timezone.utc)
     db_session.commit()
     path = f"/api/v1/patients/{patient.patient_id}/access-codes"
     assert (
         request(
-            api_app, "POST", path, headers=headers(admin, bearer=True), json={}
+            api_app, "POST", path, headers=headers(caregiver, bearer=True), json={}
         ).status_code
         == 403
     )
     patient.archived_at = None
-    admin.account_status = AccountStatus.ARCHIVED
+    caregiver.account_status = AccountStatus.ARCHIVED
     db_session.commit()
     assert (
         request(
-            api_app, "POST", path, headers=headers(admin, bearer=True), json={}
+            api_app, "POST", path, headers=headers(caregiver, bearer=True), json={}
         ).status_code
         == 401
     )
@@ -251,18 +257,22 @@ def test_code_bearer_permissions_for_issue_and_revoke(api_app, db_session):
     admin, household, patient, patient_user = build_household(db_session, "Home")
     outsider, _, _, _ = build_household(db_session, "Other")
     caregiver = User(full_name="Caregiver", role=UserRole.CAREGIVER)
-    db_session.add(caregiver)
+    issuer = User(full_name="Assigned issuer", role=UserRole.CAREGIVER)
+    db_session.add_all([caregiver, issuer])
     db_session.commit()
+    assert assign(api_app, admin, household, issuer, patient).status_code == 201
     path = f"/api/v1/patients/{patient.patient_id}/access-codes"
     assert (
         request(api_app, "POST", path, headers=headers(admin), json={}).status_code
         == 401
     )
+    assert request(api_app, "POST", path, headers=headers(admin, bearer=True), json={}).status_code == 403
     issued = request(
-        api_app, "POST", path, headers=headers(admin, bearer=True), json={}
+        api_app, "POST", path, headers=headers(issuer, bearer=True), json={}
     )
+    assert issued.status_code == 201
     revoke = f"{path}/{issued.json()['access_code_id']}/revoke"
-    for actor in (outsider, caregiver, patient_user):
+    for actor in (admin, outsider, caregiver, patient_user):
         assert (
             request(
                 api_app, "POST", path, headers=headers(actor, bearer=True), json={}

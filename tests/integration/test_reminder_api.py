@@ -65,6 +65,18 @@ def headers(user, household_id):
     return {"Authorization": f"Bearer {token}"}
 
 
+def assigned_caregiver(db_session, patient, owner):
+    caregiver = User(full_name="Assigned reader", role=UserRole.CAREGIVER)
+    db_session.add(caregiver)
+    db_session.flush()
+    db_session.add(CaregiverPatientAssignment(
+        caregiver_user_id=caregiver.user_id, patient_id=patient.patient_id,
+        assigned_by_user_id=owner.user_id,
+    ))
+    db_session.commit()
+    return caregiver
+
+
 def add_reminder(db_session, patient, creator, *, scheduled_at=NOW, **overrides):
     template = ReminderTemplate(
         patient_id=patient.patient_id,
@@ -234,7 +246,7 @@ def test_reminder_caregiver_and_admin_scope(reminder_api_app, db_session, patien
             f"/api/v1/reminders?patient_id={patient.patient_id}",
             headers=headers(owner, household.household_id),
         ).status_code
-        == 200
+        == 403
     )
     other_admin, _, other_household, other_patient = add_other_patient(db_session)
     assert (
@@ -244,7 +256,7 @@ def test_reminder_caregiver_and_admin_scope(reminder_api_app, db_session, patien
             f"/api/v1/reminders?patient_id={other_patient.patient_id}",
             headers=headers(owner, household.household_id),
         ).status_code
-        == 404
+        == 403
     )
     assert (
         request(
@@ -253,7 +265,7 @@ def test_reminder_caregiver_and_admin_scope(reminder_api_app, db_session, patien
             f"/api/v1/reminders?patient_id={patient.patient_id}",
             headers=headers(other_admin, other_household.household_id),
         ).status_code
-        == 404
+        == 403
     )
 
 
@@ -262,6 +274,7 @@ def test_reminder_filters_boundaries_pagination_and_joined_output(
 ):
     household = db_session.get(Household, patient.household_id)
     owner = db_session.get(User, household.created_by_user_id)
+    caregiver = assigned_caregiver(db_session, patient, owner)
     first, first_template = add_reminder(
         db_session,
         patient,
@@ -278,9 +291,9 @@ def test_reminder_filters_boundaries_pagination_and_joined_output(
     )
     second.status = ReminderOccurrenceStatus.DUE
     db_session.commit()
-    admin_headers = headers(owner, household.household_id)
+    caregiver_headers = headers(caregiver, household.household_id)
     path = f"/api/v1/reminders?patient_id={patient.patient_id}&from_at=2026-09-11T08:00:00Z&before_at=2026-09-11T09:00:00Z&status=UPCOMING&status=DUE&category=MEDICATION"
-    response = request(reminder_api_app, "GET", path, headers=admin_headers)
+    response = request(reminder_api_app, "GET", path, headers=caregiver_headers)
     assert response.status_code == 200
     body = response.json()
     assert body["total"] == 1
@@ -294,7 +307,7 @@ def test_reminder_filters_boundaries_pagination_and_joined_output(
         "GET",
         f"/api/v1/reminders?patient_id={patient.patient_id}"
         "&category=MEDICATION&category=HYDRATION",
-        headers=admin_headers,
+        headers=caregiver_headers,
     ).json()
     assert category_filtered["total"] == 2
     assert (
@@ -302,7 +315,7 @@ def test_reminder_filters_boundaries_pagination_and_joined_output(
             reminder_api_app,
             "GET",
             f"/api/v1/reminders?patient_id={patient.patient_id}&from_at=2026-09-11T08:00:00",
-            headers=admin_headers,
+            headers=caregiver_headers,
         ).status_code
         == 422
     )
@@ -311,7 +324,7 @@ def test_reminder_filters_boundaries_pagination_and_joined_output(
             reminder_api_app,
             "GET",
             f"/api/v1/reminders?patient_id={patient.patient_id}&from_at=2026-09-11T09:00:00Z&before_at=2026-09-11T08:00:00Z",
-            headers=admin_headers,
+            headers=caregiver_headers,
         ).status_code
         == 422
     )
@@ -319,7 +332,7 @@ def test_reminder_filters_boundaries_pagination_and_joined_output(
         reminder_api_app,
         "GET",
         f"/api/v1/reminders?patient_id={patient.patient_id}&limit=1&offset=1",
-        headers=admin_headers,
+        headers=caregiver_headers,
     ).json()
     assert paged["total"] == 2
     assert paged["items"][0]["reminder_occurrence_id"] == str(
@@ -329,7 +342,7 @@ def test_reminder_filters_boundaries_pagination_and_joined_output(
         reminder_api_app,
         "GET",
         f"/api/v1/reminders?patient_id={patient.patient_id}&category=MEAL",
-        headers=admin_headers,
+        headers=caregiver_headers,
     ).json()
     assert empty == {"items": [], "total": 0, "limit": 20, "offset": 0}
 
@@ -339,6 +352,7 @@ def test_reminders_with_the_same_time_are_ordered_by_occurrence_id(
 ):
     household = db_session.get(Household, patient.household_id)
     owner = db_session.get(User, household.created_by_user_id)
+    caregiver = assigned_caregiver(db_session, patient, owner)
     first, _ = add_reminder(db_session, patient, owner, scheduled_at=NOW)
     second, _ = add_reminder(db_session, patient, owner, scheduled_at=NOW)
 
@@ -346,7 +360,7 @@ def test_reminders_with_the_same_time_are_ordered_by_occurrence_id(
         reminder_api_app,
         "GET",
         f"/api/v1/reminders?patient_id={patient.patient_id}",
-        headers=headers(owner, household.household_id),
+        headers=headers(caregiver, household.household_id),
     )
 
     assert response.status_code == 200
@@ -365,6 +379,7 @@ def test_reminder_events_are_oldest_first_with_actor_names(
 ):
     household = db_session.get(Household, patient.household_id)
     owner = db_session.get(User, household.created_by_user_id)
+    caregiver = assigned_caregiver(db_session, patient, owner)
     patient_user = db_session.get(User, patient.user_id)
     occurrence, _ = add_reminder(db_session, patient, owner)
 
@@ -393,7 +408,7 @@ def test_reminder_events_are_oldest_first_with_actor_names(
         reminder_api_app,
         "GET",
         path,
-        headers=headers(owner, household.household_id),
+        headers=headers(caregiver, household.household_id),
     )
 
     assert response.status_code == 200
@@ -430,8 +445,10 @@ def test_reminder_events_do_not_leak_across_patient_or_household_scope(
     own_household = db_session.get(Household, patient.household_id)
     own_owner = db_session.get(User, own_household.created_by_user_id)
     own_patient_user = db_session.get(User, patient.user_id)
+    own_caregiver = assigned_caregiver(db_session, patient, own_owner)
 
     other_owner, _, other_household, other_patient = add_other_patient(db_session)
+    other_caregiver = assigned_caregiver(db_session, other_patient, other_owner)
     other_occurrence, _ = add_reminder(
         db_session,
         other_patient,
@@ -461,13 +478,13 @@ def test_reminder_events_do_not_leak_across_patient_or_household_scope(
         reminder_api_app,
         "GET",
         path,
-        headers=headers(own_owner, own_household.household_id),
+        headers=headers(own_caregiver, own_household.household_id),
     )
     allowed = request(
         reminder_api_app,
         "GET",
         path,
-        headers=headers(other_owner, other_household.household_id),
+        headers=headers(other_caregiver, other_household.household_id),
     )
 
     assert patient_denied.status_code == 404
