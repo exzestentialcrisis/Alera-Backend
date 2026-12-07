@@ -1,3 +1,4 @@
+from datetime import timedelta
 from uuid import UUID
 
 import pytest
@@ -159,10 +160,12 @@ def test_other_household_cannot_manage_or_see_alerts(api_app, db_session):
     # Create through the normal rule flow, then verify real alert access isolation.
     from app.health_events.schema import HealthEventCreate
     from app.health_events.service import create_health_event
-    create_health_event(db_session, HealthEventCreate(
-        patient_id=patient_id, metric_type="HEART_RATE", numeric_value=154,
-        recorded_at=utc_now(), validation_status="VALID_REALTIME",
-    ))
+    confirmed_at = utc_now()
+    for recorded_at in (confirmed_at - timedelta(seconds=15), confirmed_at):
+        create_health_event(db_session, HealthEventCreate(
+            patient_id=patient_id, metric_type="HEART_RATE", numeric_value=154,
+            recorded_at=recorded_at, validation_status="VALID_REALTIME",
+        ))
     own = request(api_app, "GET", f"/api/v1/alerts?patient_id={patient_id}",
                   headers=headers(caregiver, household)).json()
     assert own["total"] == 1

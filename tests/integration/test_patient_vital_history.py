@@ -1,3 +1,4 @@
+import base64
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 
@@ -97,7 +98,19 @@ def test_history_keyset_cursor_pages_identical_timestamps(api_app, db_session):
     assert seen == expected
     first_cursor = get_history(api_app, user, household, limit=2).json()["next_cursor"]
     assert get_history(api_app, user, household, metric_type="SPO2", cursor=first_cursor).status_code == 422
-    assert get_history(api_app, user, household, cursor=first_cursor[:-1] + "x").status_code == 422
+    # The penultimate character contains signature bits, not unused pad bits.
+    replacement = "A" if first_cursor[-2] != "A" else "B"
+    tampered = first_cursor[:-2] + replacement + first_cursor[-1]
+    assert get_history(api_app, user, household, cursor=tampered).status_code == 422
+
+    # This fixture has two unused bits in its final Base64URL character.
+    # Flip one to construct a distinct spelling of the same signed bytes.
+    alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_"
+    assert len(first_cursor) % 4 == 3
+    alias = first_cursor[:-1] + alphabet[alphabet.index(first_cursor[-1]) ^ 1]
+    assert alias != first_cursor
+    assert base64.urlsafe_b64decode(alias + "=") == base64.urlsafe_b64decode(first_cursor + "=")
+    assert get_history(api_app, user, household, cursor=alias).status_code == 422
 
 
 def test_history_empty_auth_and_invalid_query(api_app, db_session):

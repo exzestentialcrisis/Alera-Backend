@@ -42,6 +42,9 @@ def _decode_cursor(
         ):
             raise ValueError
         data = base64.urlsafe_b64decode(cursor + "=" * (-len(cursor) % 4))
+        # Reject alternate encodings that decode to the same signed bytes.
+        if base64.urlsafe_b64encode(data).rstrip(b"=").decode() != cursor:
+            raise ValueError
         payload, signature = data[:-32], data[-32:]
         expected = hmac.new(secret.encode(), payload, hashlib.sha256).digest()
         if not hmac.compare_digest(signature, expected):

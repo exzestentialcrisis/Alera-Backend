@@ -461,7 +461,8 @@ def test_concurrent_different_conditions_remain_independent(
     patient,
 ):
     ingest(db_session, patient, "92", 0)
-    for offset in (0, 90, 180, 270):
+    # Five distinct abnormal buckets; the concurrent sixth qualifies Warning.
+    for offset in (0, 60, 120, 180, 240):
         create_health_event(
             db_session,
             HealthEventCreate(
@@ -472,6 +473,9 @@ def test_concurrent_different_conditions_remain_independent(
                 validation_status=ValidationStatus.VALID_REALTIME,
             ),
         )
+
+    assert alerts_for(db_session, patient, ConditionKey.HR_HIGH) == []
+    assert alerts_for(db_session, patient) == []
 
     concurrent_ingest(
         integration_engine,

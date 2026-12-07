@@ -432,6 +432,18 @@ def test_alert_detail_includes_trigger_and_latest_action(
     patient,
     actor,
 ):
+    # Critical alerts require two qualifying readings 10–60 seconds apart.
+    create_health_event(
+        db_session,
+        HealthEventCreate(
+            patient_id=patient.patient_id,
+            metric_type=MetricType.HEART_RATE,
+            numeric_value="151",
+            recorded_at=NOW - timedelta(seconds=15),
+            validation_status=ValidationStatus.VALID_REALTIME,
+        ),
+    )
+    assert db_session.scalar(select(Alert)) is None
     event = create_health_event(
         db_session,
         HealthEventCreate(
@@ -443,6 +455,7 @@ def test_alert_detail_includes_trigger_and_latest_action(
         ),
     )
     alert = db_session.scalar(select(Alert))
+    assert alert is not None
     note_response = request(
         api_app,
         "POST",
@@ -790,6 +803,18 @@ def test_lifecycle_actions_do_not_mutate_tracker(
     body,
     expected_status,
 ):
+    # Critical alerts require two qualifying readings 10–60 seconds apart.
+    create_health_event(
+        db_session,
+        HealthEventCreate(
+            patient_id=patient.patient_id,
+            metric_type=MetricType.HEART_RATE,
+            numeric_value="151",
+            recorded_at=NOW - timedelta(seconds=15),
+            validation_status=ValidationStatus.VALID_REALTIME,
+        ),
+    )
+    assert db_session.scalar(select(Alert)) is None
     event = create_health_event(
         db_session,
         HealthEventCreate(
@@ -801,6 +826,7 @@ def test_lifecycle_actions_do_not_mutate_tracker(
         ),
     )
     alert = db_session.scalar(select(Alert))
+    assert alert is not None
     tracker = db_session.scalar(select(ConditionTracker))
     snapshot = (
         tracker.active,
