@@ -200,7 +200,14 @@ def test_assignment_and_admin_scopes(api_app, db_session):
         "last_device_sync_at": None,
     }
 
-    admin = get_list(api_app, scope["admin"], scope["household"]).json()
+    assert get_list(api_app, scope["admin"], scope["household"]).status_code == 403
+    admin_response = request(
+        api_app, "GET",
+        f"/api/v1/admin/households/{scope['household'].household_id}/residents",
+        headers=headers(scope["admin"], scope["household"]),
+    )
+    assert admin_response.status_code == 200
+    admin = admin_response.json()
     assert [item["full_name"] for item in admin["items"]] == [
         "Alpha Unassigned",
         "Bravo Patient",
@@ -216,7 +223,12 @@ def test_inactive_household_is_excluded_for_both_roles(api_app, db_session):
     scope["household"].household_status = HouseholdStatus.INACTIVE
     db_session.commit()
     assert get_list(api_app, scope["caregiver"], scope["household"]).json()["total"] == 0
-    assert get_list(api_app, scope["admin"], scope["household"]).json()["total"] == 0
+    assert get_list(api_app, scope["admin"], scope["household"]).status_code == 403
+    assert request(
+        api_app, "GET",
+        f"/api/v1/admin/households/{scope['household'].household_id}/residents",
+        headers=headers(scope["admin"], scope["household"]),
+    ).status_code == 403
 
 
 def test_detail_is_scoped_and_contains_full_safe_profile(api_app, db_session):
@@ -266,13 +278,13 @@ def test_detail_patient_access_is_not_connected_for_new_patient(api_app, db_sess
         "pending_expires_at": None,
         "connected_at": None,
     }
-    admin_body = request(
+    admin_response = request(
         api_app,
         "GET",
         f"/api/v1/patients/{scope['assigned'].patient_id}",
         headers=headers(scope["admin"], scope["household"]),
-    ).json()
-    assert admin_body["patient_access"] == body["patient_access"]
+    )
+    assert admin_response.status_code == 403
 
 
 @pytest.mark.parametrize("state", ["expired", "revoked"])
@@ -433,9 +445,13 @@ def test_patient_role_is_forbidden_and_disabled_actors_are_unauthorized(
 
 def test_pagination_total_order_and_case_insensitive_search(api_app, db_session):
     scope = setup_scope(db_session)
+    # Preserve the legacy mobile pagination assertions with assigned residents.
+    assign(db_session, scope["caregiver"], scope["unassigned"], scope["admin"])
+    assign(db_session, scope["caregiver"], scope["historical"], scope["admin"])
+    db_session.commit()
     response = get_list(
         api_app,
-        scope["admin"],
+        scope["caregiver"],
         scope["household"],
         "?limit=1&offset=1&search=A",
     )

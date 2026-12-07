@@ -225,7 +225,7 @@ def test_unassigned_caregiver_cannot_read_or_update(caregiver_api_app, db_sessio
     )
 
 
-def test_admin_can_update_shared_profile_but_not_set_relationship(
+def test_admin_cannot_update_mobile_profile_or_relationship(
     caregiver_api_app,
     db_session,
 ):
@@ -233,7 +233,8 @@ def test_admin_can_update_shared_profile_but_not_set_relationship(
     patient_id = scope["patient"].patient_id
     admin_headers = headers(scope["admin"], scope["household"])
 
-    allowed = request(
+    original_name = scope["patient_user"].full_name
+    denied = request(
         caregiver_api_app,
         "PATCH",
         f"/api/v1/patients/{patient_id}",
@@ -243,9 +244,9 @@ def test_admin_can_update_shared_profile_but_not_set_relationship(
             full_name="Admin Updated",
         ),
     )
-    assert allowed.status_code == 200
-    assert allowed.json()["full_name"] == "Admin Updated"
-    assert allowed.json()["relationship_label"] is None
+    assert denied.status_code == 403
+    db_session.refresh(scope["patient_user"])
+    assert scope["patient_user"].full_name == original_name
 
     forbidden = request(
         caregiver_api_app,
