@@ -188,7 +188,7 @@ def test_stale_or_invalid_admin_scope_is_rechecked(api_app, db_session, scope, c
 
 def test_roster_pagination_search_archive_and_legacy_conflicts(api_app, db_session, scope):
     admin, first = scope["admin"], scope["first"]
-    missing = add_resident(db_session, first, "A Unassigned")
+    missing = add_resident(db_session, first, "Aaron Unassigned")
     multiple = add_resident(db_session, first, "B Multiple")
     backup = add_resident(db_session, first, "C Backup")
     disabled = add_resident(db_session, first, "D Disabled")
@@ -211,6 +211,11 @@ def test_roster_pagination_search_archive_and_legacy_conflicts(api_app, db_sessi
     assert response.headers["cache-control"] == "no-store"
     body = response.json()
     assert body["total"] == 6
+    # Explicit alphabetic names avoid locale-dependent whitespace collation.
+    assert [row["patient_id"] for row in body["items"]] == [
+        str(item.patient_id) for item in
+        (missing, scope["patient"], multiple, backup, disabled, cross)
+    ]
     by_id = {row["patient_id"]: row for row in body["items"]}
     expected = {
         missing.patient_id: ("UNASSIGNED", []),
