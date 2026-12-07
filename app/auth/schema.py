@@ -53,3 +53,9 @@ class PatientAccessRequest(BaseModel):
     access_code: str = Field(
         description="One-time patient access code, for example XXXX-XXXX-XXXX."
     )
+
+
+class HouseholdSwitchRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    household_id: UUID

@@ -55,8 +55,17 @@ async def get_current_actor(
     return actor
 
 
-async def get_current_caregiver(actor: User = Depends(get_current_actor)) -> User:
-    if actor.role not in {UserRole.CAREGIVER, UserRole.CARE_ADMIN}:
+async def get_current_operational_actor(
+    actor: User = Depends(get_current_actor),
+) -> User:
+    """Administrative accounts do not participate in live care operations."""
+    if actor.role is UserRole.CARE_ADMIN:
+        raise HTTPException(status_code=403, detail="Operational access required.")
+    return actor
+
+
+async def get_current_caregiver(actor: User = Depends(get_current_operational_actor)) -> User:
+    if actor.role is not UserRole.CAREGIVER:
         raise HTTPException(status_code=403, detail="Caregiver access required.")
     return actor
 
