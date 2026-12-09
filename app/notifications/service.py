@@ -81,7 +81,7 @@ def deliver_alert_notifications(bind, notification_intents):
                             CaregiverPatientAssignment.patient_id == alert.patient_id,
                             CaregiverPatientAssignment.unassigned_at.is_(None),
                             User.account_status == AccountStatus.ACTIVE,
-                            User.role.in_([UserRole.CAREGIVER, UserRole.CARE_ADMIN]),
+                            User.role == UserRole.CAREGIVER,
                         )
                         .distinct()
                     ).all()

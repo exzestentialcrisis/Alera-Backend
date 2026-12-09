@@ -6,9 +6,10 @@ from fastapi.testclient import TestClient
 from app.auth.security import create_access_token
 from app.core.config import Settings
 from app.db.database import get_db
+from app.household_access.model import CaregiverPatientAssignment
 from app.households.model import Household
 from app.main import create_app
-from app.users.model import User
+from app.users.model import User, UserRole
 
 pytestmark = pytest.mark.integration
 
@@ -32,8 +33,16 @@ def api_app(db_session, patient):
 
     household = db_session.get(Household, patient.household_id)
     owner = db_session.get(User, household.created_by_user_id)
+    caregiver = User(full_name="Assigned API Caregiver", role=UserRole.CAREGIVER)
+    db_session.add(caregiver)
+    db_session.flush()
+    db_session.add(CaregiverPatientAssignment(
+        caregiver_user_id=caregiver.user_id, patient_id=patient.patient_id,
+        assigned_by_user_id=owner.user_id,
+    ))
+    db_session.commit()
     token, _ = create_access_token(
-        user_id=owner.user_id,
+        user_id=caregiver.user_id,
         household_id=household.household_id,
         secret=JWT_SECRET,
         expires_minutes=30,

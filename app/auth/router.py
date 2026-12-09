@@ -1,12 +1,15 @@
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Response, status
 from sqlalchemy.orm import Session
 
+from app.admin.dependencies import AdminContext, get_admin_context
+from app.admin.service import switch_household
 from app.auth.errors import AuthenticationError
 from app.auth.schema import (
     CaregiverLoginRequest,
     CaregiverLoginResponse,
     HouseholdValidationRequest,
     HouseholdValidationResponse,
+    HouseholdSwitchRequest,
     PatientAccessRequest,
 )
 from app.auth.service import (
@@ -82,3 +85,15 @@ def patient_access(
     except Exception:
         db.rollback()
         raise
+
+
+@router.post("/household/switch", response_model=CaregiverLoginResponse)
+def household_switch(
+    payload: HouseholdSwitchRequest,
+    response: Response,
+    context: AdminContext = Depends(get_admin_context),
+    db: Session = Depends(get_db),
+    settings: Settings = Depends(get_settings),
+):
+    response.headers["Cache-Control"] = "no-store"
+    return switch_household(db, context.actor, payload.household_id, settings)

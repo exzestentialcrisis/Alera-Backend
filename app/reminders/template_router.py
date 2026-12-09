@@ -4,7 +4,7 @@ from uuid import UUID
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy.orm import Session
 
-from app.auth.dependencies import get_current_actor
+from app.auth.dependencies import get_current_operational_actor
 from app.db.database import get_db
 from app.reminders.enums import ReminderTemplateStatus
 from app.reminders.errors import (
@@ -70,7 +70,7 @@ def _commit_template(db: Session, operation) -> dict:
 @router.post("", response_model=ReminderTemplateRead, status_code=status.HTTP_201_CREATED)
 async def create_template(
     payload: ReminderTemplateCreate,
-    actor: User = Depends(get_current_actor),
+    actor: User = Depends(get_current_operational_actor),
     db: Session = Depends(get_db),
 ):
     return _commit_template(
@@ -87,7 +87,7 @@ async def read_templates(
     ] = None,
     limit: Annotated[int, Query(ge=1, le=100)] = 20,
     offset: Annotated[int, Query(ge=0)] = 0,
-    actor: User = Depends(get_current_actor),
+    actor: User = Depends(get_current_operational_actor),
     db: Session = Depends(get_db),
 ):
     try:
@@ -116,7 +116,7 @@ async def read_templates(
 @router.get("/{template_id}", response_model=ReminderTemplateRead)
 async def read_template(
     template_id: UUID,
-    actor: User = Depends(get_current_actor),
+    actor: User = Depends(get_current_operational_actor),
     db: Session = Depends(get_db),
 ):
     try:
@@ -135,7 +135,7 @@ async def read_template(
 async def patch_template(
     template_id: UUID,
     payload: ReminderTemplateUpdate,
-    actor: User = Depends(get_current_actor),
+    actor: User = Depends(get_current_operational_actor),
     db: Session = Depends(get_db),
 ):
     return _commit_template(
@@ -149,7 +149,7 @@ async def patch_template(
 @router.post("/{template_id}/archive", response_model=ReminderTemplateRead)
 async def archive_template(
     template_id: UUID,
-    actor: User = Depends(get_current_actor),
+    actor: User = Depends(get_current_operational_actor),
     db: Session = Depends(get_db),
 ):
     return _commit_template(

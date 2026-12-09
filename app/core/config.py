@@ -8,6 +8,7 @@ class Settings(BaseSettings):
     app_name: str = "Alera Backend API"
     app_version: str = "0.1.0"
     environment: str = "development"
+    allow_legacy_test_actor: bool = False
 
     database_url: str | None = None
     sql_echo: bool = False

@@ -9,7 +9,7 @@ from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
-from app.auth.dependencies import get_current_actor
+from app.auth.dependencies import get_current_operational_actor
 from app.core.time import utc_now
 from app.db.database import get_db
 from app.devices.model import CaregiverPushDevice, PatientPushDevice
@@ -63,7 +63,7 @@ def _persist(db, statement):
 @router.post("/fcm-token")
 def register_token(
     payload: TokenRegistration,
-    actor: User = Depends(get_current_actor),
+    actor: User = Depends(get_current_operational_actor),
     db: Session = Depends(get_db),
 ) -> dict[str, str]:
     now = utc_now()
@@ -109,7 +109,7 @@ def register_token(
 @router.delete("/fcm-token")
 def remove_token(
     payload: TokenDelete,
-    actor: User = Depends(get_current_actor),
+    actor: User = Depends(get_current_operational_actor),
     db: Session = Depends(get_db),
 ) -> dict[str, str]:
     model = (

@@ -69,7 +69,7 @@ def _caregiver_devices(db: Session, patient_id):
             CaregiverPatientAssignment.patient_id == patient_id,
             CaregiverPatientAssignment.unassigned_at.is_(None),
             User.account_status == AccountStatus.ACTIVE,
-            User.role.in_([UserRole.CAREGIVER, UserRole.CARE_ADMIN]),
+            User.role == UserRole.CAREGIVER,
         )
         .distinct()
     ).all()

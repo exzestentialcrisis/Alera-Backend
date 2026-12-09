@@ -55,8 +55,16 @@ def api_app(db_session, patient):
     app.dependency_overrides[get_db] = override_db
     household = db_session.get(Household, patient.household_id)
     owner = db_session.get(User, household.created_by_user_id)
+    caregiver = User(full_name="Assigned API Caregiver", role=UserRole.CAREGIVER)
+    db_session.add(caregiver)
+    db_session.flush()
+    db_session.add(CaregiverPatientAssignment(
+        caregiver_user_id=caregiver.user_id, patient_id=patient.patient_id,
+        assigned_by_user_id=owner.user_id,
+    ))
+    db_session.commit()
     token, _ = create_access_token(
-        user_id=owner.user_id,
+        user_id=caregiver.user_id,
         household_id=household.household_id,
         secret=JWT_SECRET,
         expires_minutes=30,
@@ -169,7 +177,7 @@ def test_alert_scope_for_assigned_and_unassigned_caregivers(
     ).status_code == 404
 
 
-def test_care_admin_alert_scope_is_limited_to_owned_households(
+def test_admin_cannot_access_operational_alerts_in_any_household(
     api_app, db_session, patient, alert
 ):
     owned_household = db_session.get(Household, patient.household_id)
@@ -199,16 +207,17 @@ def test_care_admin_alert_scope_is_limited_to_owned_households(
 
     owner_headers = jwt_headers(owner, owned_household.household_id)
     response = request(api_app, "GET", "/api/v1/alerts", headers=owner_headers)
-    assert response.status_code == 200
-    assert {item["alert_id"] for item in response.json()["items"]} == {
-        str(alert.alert_id)
-    }
-    assert request(
-        api_app,
-        "GET",
-        f"/api/v1/alerts/{other_alert.alert_id}",
-        headers=owner_headers,
-    ).status_code == 404
+    assert response.status_code == 403
+    for item in (alert, other_alert):
+        assert request(
+            api_app, "GET", f"/api/v1/alerts/{item.alert_id}",
+            headers=owner_headers,
+        ).status_code == 403
+    # The assigned operational caregiver still sees precisely their own alert.
+    own = request(api_app, "GET", "/api/v1/alerts")
+    assert own.status_code == 200
+    assert {item["alert_id"] for item in own.json()["items"]} == {str(alert.alert_id)}
+    assert request(api_app, "GET", f"/api/v1/alerts/{other_alert.alert_id}").status_code == 404
 
 
 def make_alert(db, patient, **changes):

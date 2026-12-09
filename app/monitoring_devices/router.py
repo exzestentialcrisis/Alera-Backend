@@ -1,7 +1,7 @@
 from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy.orm import Session
 
-from app.auth.dependencies import get_current_actor
+from app.auth.dependencies import get_current_operational_actor
 from app.db.database import get_db
 from app.monitoring_devices.schema import (
     DeviceStatusResponse,
@@ -37,7 +37,7 @@ router = APIRouter(
 )
 def update_device_status(
     payload: DeviceStatusUpsert,
-    actor: User = Depends(get_current_actor),
+    actor: User = Depends(get_current_operational_actor),
     db: Session = Depends(get_db),
 ) -> DeviceStatusResponse:
     try:
@@ -85,7 +85,7 @@ def update_device_status(
     status_code=status.HTTP_200_OK,
 )
 def logout_patient_device(
-    actor: User = Depends(get_current_actor),
+    actor: User = Depends(get_current_operational_actor),
     db: Session = Depends(get_db),
 ) -> PatientLogoutResponse:
     try:

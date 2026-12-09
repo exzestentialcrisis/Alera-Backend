@@ -110,7 +110,8 @@ def test_history_scopes_orders_and_paginates(caregiver_action_app, db_session, p
     ])
     db_session.commit()
     path = f"/api/v1/reminders/{occurrence.reminder_occurrence_id}/actions"
-    for user in (patient_user, caregiver, owner):
+    assert request(caregiver_action_app, "GET", path, headers=headers(owner, household.household_id)).status_code == 403
+    for user in (patient_user, caregiver):
         response = request(caregiver_action_app, "GET", path, headers=headers(user, household.household_id))
         assert response.status_code == 200
         assert response.json()["total"] == 2
@@ -141,7 +142,8 @@ def test_notes_follow_ups_and_idempotency(caregiver_action_app, db_session, pati
     assert request(caregiver_action_app, "POST", path, headers=headers(caregiver, household.household_id), json={"client_action_id": str(uuid4()), "note": "   "}).status_code == 422
     occurrence.status = ReminderOccurrenceStatus.CANCELED
     db_session.commit()
-    follow_up = request(caregiver_action_app, "POST", f"/api/v1/reminders/{occurrence.reminder_occurrence_id}/follow-ups", headers=headers(owner, household.household_id), json={"client_action_id": str(uuid4()), "note": "Documented follow-up"})
+    assert request(caregiver_action_app, "POST", f"/api/v1/reminders/{occurrence.reminder_occurrence_id}/follow-ups", headers=headers(owner, household.household_id), json={"client_action_id": str(uuid4()), "note": "Not allowed"}).status_code == 403
+    follow_up = request(caregiver_action_app, "POST", f"/api/v1/reminders/{occurrence.reminder_occurrence_id}/follow-ups", headers=headers(caregiver, household.household_id), json={"client_action_id": str(uuid4()), "note": "Documented follow-up"})
     assert follow_up.status_code == 200 and follow_up.json()["action"]["action_type"] == "FOLLOW_UP"
     db_session.refresh(occurrence)
     assert (occurrence.status, occurrence.due_at, occurrence.scheduled_at) == (
@@ -162,7 +164,8 @@ def test_mark_missed_handled_is_single_and_idempotent(caregiver_action_app, db_s
     assert first.json()["action"]["previous_status"] == first.json()["action"]["new_status"] == "MISSED"
     replay = request(caregiver_action_app, "POST", path, headers=headers(caregiver, household.household_id), json=payload)
     assert replay.status_code == 200 and replay.json()["idempotent"] is True
-    assert request(caregiver_action_app, "POST", path, headers=headers(owner, household.household_id), json={"client_action_id": str(uuid4())}).status_code == 409
+    assert request(caregiver_action_app, "POST", path, headers=headers(owner, household.household_id), json={"client_action_id": str(uuid4())}).status_code == 403
+    assert request(caregiver_action_app, "POST", path, headers=headers(caregiver, household.household_id), json={"client_action_id": str(uuid4())}).status_code == 409
     db_session.refresh(occurrence)
     assert occurrence.status is ReminderOccurrenceStatus.MISSED
     occurrence.status = ReminderOccurrenceStatus.COMPLETED
@@ -236,7 +239,11 @@ def test_cancel_transitions_audits_and_replays(
     path = f"/api/v1/reminders/{occurrence.reminder_occurrence_id}/cancel"
     action_id = uuid4()
     payload = {"client_action_id": str(action_id), "note": "  No longer needed.  "}
-    response = request(caregiver_action_app, "POST", path, headers=headers(owner, household.household_id), json=payload)
+    denied = request(caregiver_action_app, "POST", path, headers=headers(owner, household.household_id), json=payload)
+    assert denied.status_code == 403
+    db_session.refresh(occurrence)
+    assert occurrence.status is starting_status
+    response = request(caregiver_action_app, "POST", path, headers=headers(caregiver, household.household_id), json=payload)
     assert response.status_code == 200
     body = response.json()
     assert body["reminder"]["status"] == "CANCELED"
@@ -247,7 +254,7 @@ def test_cancel_transitions_audits_and_replays(
     assert body["action"]["previous_status"] == starting_status.value
     assert body["action"]["new_status"] == "CANCELED"
     assert body["action"]["new_due_at"] is None and body["action"]["metadata"] == {}
-    replay = request(caregiver_action_app, "POST", path, headers=headers(owner, household.household_id), json=payload)
+    replay = request(caregiver_action_app, "POST", path, headers=headers(caregiver, household.household_id), json=payload)
     assert replay.status_code == 200 and replay.json()["idempotent"] is True
 
 
