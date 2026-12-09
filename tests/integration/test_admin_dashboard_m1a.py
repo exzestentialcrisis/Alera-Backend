@@ -4,7 +4,7 @@ from uuid import uuid4
 import pytest
 from sqlalchemy import func, select
 
-from app.auth.security import create_access_token, decode_access_token
+from app.auth.security import create_access_token, decode_access_token, hash_password
 from app.core.time import utc_now
 from app.household_access.model import CaregiverPatientAssignment
 from app.households.model import Household, HouseholdStatus
@@ -309,3 +309,58 @@ def test_mobile_caregiver_and_patient_contracts_unchanged(api_app, scope):
                               params={"metric_type": "HEART_RATE"})
     assert patient_history.status_code == 200
     assert patient_history.json()["items"] == []
+
+
+def test_legacy_admin_only_household_requires_separate_operational_identity(api_app, db_session):
+    """A synthetic cutover illustrates access loss, not a production migration."""
+    admin, household, patient, _ = make_household(
+        db_session, "Legacy", "EEEE-FFFF",
+    )
+    legacy = CaregiverPatientAssignment(
+        caregiver_user_id=admin.user_id, patient_id=patient.patient_id,
+        assigned_by_user_id=admin.user_id,
+    )
+    db_session.add(legacy)
+    db_session.commit()
+    old_auth = headers(admin, household)
+    response = login(api_app, household.household_code, admin.email, "admin-password")
+    assert response.status_code == 200
+    assert response.json()["actor"]["role"] == "CARE_ADMIN"
+    new_auth = {"Authorization": f"Bearer {response.json()['access_token']}"}
+    for auth in (old_auth, new_auth):
+        assert request(api_app, "GET", "/api/v1/patients", headers=auth).status_code == 403
+        assert request(api_app, "GET", "/api/v1/alerts", headers=auth).status_code == 403
+        assert request(api_app, "GET", HOUSEHOLDS, headers=auth).status_code == 200
+        listing = request(api_app, "GET", roster(household), headers=auth)
+        assert listing.status_code == 200
+        row = listing.json()["items"][0]
+        assert row["patient_id"] == str(patient.patient_id)
+        assert row["assignment_status"] == "CONFLICT"
+        assert row["assignment_conflicts"] == ["INELIGIBLE_CAREGIVER"]
+        assert row["assigned_caregiver"] is None
+
+    # Explicit synthetic provisioning; never mutate the owner's role or assume
+    # legacy ownership is operational assignment. No production cutover code.
+    caregiver = add_caregiver(
+        db_session, "Operational caregiver", email="synthetic-care@example.invalid",
+        password_hash=hash_password("synthetic-care-password"),
+    )
+    assert login(api_app, household.household_code, caregiver.email,
+                 "synthetic-care-password").status_code == 401
+    legacy.unassigned_at = utc_now()
+    assign(db_session, admin, patient, caregiver)
+    db_session.commit()
+    sign_in = login(api_app, household.household_code, caregiver.email,
+                    "synthetic-care-password")
+    assert sign_in.status_code == 200
+    assert sign_in.json()["actor"]["role"] == "CAREGIVER"
+    auth = {"Authorization": f"Bearer {sign_in.json()['access_token']}"}
+    patients = request(api_app, "GET", "/api/v1/patients", headers=auth)
+    assert patients.status_code == 200
+    assert [row["patient_id"] for row in patients.json()["items"]] == [str(patient.patient_id)]
+    assert request(api_app, "GET", HOUSEHOLDS, headers=auth).status_code == 403
+    assert request(api_app, "GET", "/api/v1/patients", headers=old_auth).status_code == 403
+    listing = request(api_app, "GET", roster(household), headers=new_auth).json()
+    assert listing["items"][0]["assignment_status"] == "ASSIGNED"
+    assert listing["items"][0]["assigned_caregiver"]["user_id"] == str(caregiver.user_id)
+    assert db_session.get(User, admin.user_id).role is UserRole.CARE_ADMIN

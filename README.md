@@ -202,8 +202,12 @@ curl -X POST http://localhost:8000/api/v1/alerts/ALERT_UUID/acknowledge \
   -d '{"note":"I am reviewing this alert."}'
 ```
 
-The temporary `X-Alera-Actor-Id` header remains only on the Phase 9A household
-access administration endpoints; it is not accepted as authority by alert routes.
+The legacy Phase 9A household assignment/unassignment endpoints using
+`X-Alera-Actor-Id` are fixture-only after Admin Dashboard M1A: both
+`environment=testing` and explicit `allow_legacy_test_actor=True` are required.
+Do not enable this identity mechanism in deployed services. It is not bearer
+authentication. Production assignment management is a separate milestone; see
+[the M1A compatibility review](docs/admin-dashboard-m1a.md#review-and-release-compatibility).
 
 Lifecycle transitions are `ACTIVE → ACKNOWLEDGED → RESOLVED`, with either
 `ACTIVE` or `ACKNOWLEDGED` also permitted to become `FALSE_ALARM`. Repeating an
