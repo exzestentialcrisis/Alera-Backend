@@ -19,6 +19,7 @@ from app.core.time import utc_now
 from app.event_evaluations.model import EvaluationSeverity
 from app.health_events.model import HealthEvent, MetricType, ValidationStatus
 from app.household_access.errors import AccessForbiddenError
+from app.household_access.membership import managed_membership, managed_operational
 from app.household_access.model import CaregiverPatientAssignment, PatientAccessCode
 from app.households.model import Household, HouseholdStatus
 from app.monitoring_devices.model import MonitoringDevice
@@ -628,7 +629,8 @@ def create_patient(
         if actor.role is UserRole.CARE_ADMIN:
             permitted = household.created_by_user_id == actor.user_id
         elif actor.role is UserRole.CAREGIVER:
-            permitted = (
+            member = managed_membership(db, actor.user_id)
+            permitted = managed_operational(db, actor, member, household_id) if member is not None else (
                 db.scalar(
                     select(CaregiverPatientAssignment.assignment_id)
                     .join(

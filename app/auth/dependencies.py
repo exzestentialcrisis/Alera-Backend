@@ -9,6 +9,7 @@ from app.patients.model import ElderlyPatient
 from app.households.model import Household, HouseholdStatus
 
 from app.auth.errors import AuthenticationError
+from app.household_access.membership import managed_membership, managed_operational
 from app.auth.security import decode_access_token
 from app.core.config import Settings, get_settings
 from app.db.database import get_db
@@ -41,6 +42,10 @@ async def get_current_actor(
     actor = db.get(User, UUID(claims["sub"]))
     if actor is None or actor.account_status is not AccountStatus.ACTIVE:
         raise unauthorized
+    if actor.role is not UserRole.ELDERLY_PATIENT:
+        member = managed_membership(db, actor.user_id)
+        if member is not None and not managed_operational(db, actor, member, UUID(claims["household_id"])):
+            raise unauthorized
     if actor.role is UserRole.ELDERLY_PATIENT:
         patient = db.scalar(select(ElderlyPatient).where(
             ElderlyPatient.user_id == actor.user_id,
