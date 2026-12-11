@@ -31,7 +31,9 @@ SMS-only contact, institutional assigned caregiver only, unresolved never
 silently classified. No SMS orchestration, notification or clinical rule changes.
 Future transfer/deactivation must enforce eligible membership, one active
 assignment per resident, atomic removal/transfer, and synchronized account
-status/notification eligibility. No deactivation API in M2A. Do not downgrade
+status/notification eligibility. Existing delivery queries use active account and
+assignment, not the new membership flag; a future deactivation operation must
+update both together before any real activation. No deactivation API in M2A. Do not downgrade
 after managed accounts exist; migration refuses destructive downgrade.
 
 ## Web — scoped administrative caregiver endpoints

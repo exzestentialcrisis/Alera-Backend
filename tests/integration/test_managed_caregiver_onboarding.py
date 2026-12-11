@@ -298,3 +298,81 @@ def test_concurrent_resend_same_revision_only_one_sends(api_app, db_session, int
     assert sorted(results) == [200, 409]
     assert len(transport.messages) == before + 1
     assert setup(api_app, boot).status_code == 401
+
+
+@pytest.mark.parametrize("change", ["disabled_user", "disabled_membership", "unknown_type", "foreign_assignment"])
+def test_completed_managed_session_loses_access_on_eligibility_change(api_app, db_session, institutional, transport, change):
+    s = institutional
+    row, _, boot = pending(api_app, s, transport)
+    assert setup(api_app, boot).status_code == 200
+    signed = login(api_app, s["first"].household_code, row["email"], NEW)
+    assert signed.status_code == 200
+    token = auth(signed.json()["access_token"])
+    user = db_session.get(User, UUID(row["user_id"]))
+    member = db_session.get(ManagedCaregiverMembership, user.user_id)
+    assert request(api_app, "GET", SESSION, headers=token).status_code == 200
+    if change == "disabled_user":
+        user.account_status = AccountStatus.DISABLED
+    elif change == "disabled_membership":
+        member.active = False
+    elif change == "unknown_type":
+        s["first"].household_type = None
+    else:
+        from app.household_access.model import CaregiverPatientAssignment
+        db_session.add(CaregiverPatientAssignment(
+            caregiver_user_id=user.user_id, patient_id=s["second_patient"].patient_id,
+            assigned_by_user_id=s["admin"].user_id,
+        ))
+    db_session.commit()
+    assert login(api_app, s["first"].household_code, row["email"], NEW).status_code == 401
+    assert request(api_app, "GET", SESSION, headers=token).status_code == 401
+    assert request(api_app, "GET", "/api/v1/patients", headers=token).status_code == 401
+
+
+def test_concurrent_setup_and_resend_cannot_both_succeed(api_app, db_session, integration_engine, institutional, transport):
+    row, _, boot = pending(api_app, institutional, transport)
+    household_id = institutional["first"].household_id
+    db_session.rollback()
+    gate = Barrier(2)
+    def finish():
+        with Session(integration_engine) as db:
+            gate.wait(timeout=10)
+            try:
+                complete_setup(db, boot, NEW, SETTINGS)
+                return 200
+            except AuthenticationError:
+                db.rollback()
+                return 401
+    def replace():
+        with Session(integration_engine) as db:
+            household = db.get(Household, household_id)
+            gate.wait(timeout=10)
+            try:
+                resend_managed_credentials(db, household, UUID(row["user_id"]), UUID(row["credential_revision"]), transport)
+                return 200
+            except HTTPException as exc:
+                db.rollback()
+                return exc.status_code
+    before = len(transport.messages)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        a, b = pool.submit(finish), pool.submit(replace)
+        result = (a.result(), b.result())
+    assert result in [(200, 409), (401, 200)]
+    assert len(transport.messages) == before + (result[1] == 200)
+    assert setup(api_app, boot).status_code == 401
+
+
+def test_legacy_session_proof_retains_assignment_requirement(api_app, db_session, scope):
+    s = scope
+    caregiver = s["caregiver"]
+    token = headers(caregiver, s["first"])
+    assert request(api_app, "GET", SESSION, headers=token).status_code == 200
+    assert request(api_app, "GET", SESSION, headers=headers(caregiver, s["second"])).status_code == 403
+    assert request(api_app, "GET", SESSION, headers=headers(s["admin"], s["first"])).status_code == 403
+    assert request(api_app, "GET", SESSION, headers=headers(s["patient_user"], s["first"])).status_code == 403
+    from app.household_access.model import CaregiverPatientAssignment
+    assignment = db_session.scalar(select(CaregiverPatientAssignment).where(
+        CaregiverPatientAssignment.caregiver_user_id == caregiver.user_id))
+    assignment.unassigned_at = utc_now()
+    db_session.commit()
+    assert request(api_app, "GET", SESSION, headers=token).status_code == 403

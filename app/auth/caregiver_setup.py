@@ -9,7 +9,10 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.auth.errors import AuthenticationError
-from app.auth.security import create_access_token, decode_access_token, hash_password, verify_password
+from app.auth.security import (
+    _decode_base64url, _encode_base64url, create_access_token,
+    decode_access_token, hash_password, verify_password,
+)
 from app.core.config import Settings
 from app.core.time import utc_now
 from app.household_access.membership import managed_membership, membership_household, has_foreign_assignment
@@ -52,6 +55,9 @@ def decode_bootstrap(token: str, settings: Settings):
         prefix, signed = token.split(".", 1)
         revision = UUID(prefix)
         if prefix != str(revision):
+            raise failure
+        parts = signed.split(".")
+        if len(parts) != 3 or any(_encode_base64url(_decode_base64url(part)) != part for part in parts):
             raise failure
         claims = decode_access_token(signed, secret=_key(settings.alera_jwt_secret or "", revision))
         return revision, UUID(claims["sub"]), UUID(claims["household_id"])
