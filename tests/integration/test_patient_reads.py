@@ -617,3 +617,16 @@ def test_list_query_count_is_constant(api_app, db_session, integration_engine):
     # sleep, current monitoring state, and alert workflow each add one bounded
     # query, but the count must remain constant as the patient count grows.
     assert len(statements) <= 8
+
+
+def test_empty_page_preserves_filtered_total(api_app, db_session):
+    scope = setup_scope(db_session)
+    response = get_list(api_app, scope["caregiver"], scope["household"], "?limit=1&offset=99&search=bravo")
+    assert response.status_code == 200
+    assert response.json()["total"] == 1
+    assert response.json()["items"] == []
+    assert response.json()["offset"] == 99
+    empty = get_list(api_app, scope["caregiver"], scope["household"], "?search=not-present")
+    assert empty.status_code == 200
+    assert empty.json()["total"] == 0
+    assert empty.json()["items"] == []

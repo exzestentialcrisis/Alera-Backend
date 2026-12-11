@@ -344,22 +344,28 @@ def list_patients(
     filters: list[Any] = [ElderlyPatient.patient_id.in_(_patient_scope(actor))]
     if search:
         filters.append(User.full_name.ilike(f"%{search}%"))
-    total = (
-        db.scalar(
-            select(func.count(ElderlyPatient.patient_id))
-            .join(User, User.user_id == ElderlyPatient.user_id)
-            .where(*filters)
-        )
-        or 0
-    )
-    rows = db.execute(
-        select(ElderlyPatient, User)
+    # Count the filtered roster in the page query. An empty out-of-range
+    # page still needs the total, but ordinary nonempty reads save a query
+    # and retain the existing bounded read budget with membership validation.
+    page = db.execute(
+        select(ElderlyPatient, User, func.count(ElderlyPatient.patient_id).over().label("total"))
         .join(User, User.user_id == ElderlyPatient.user_id)
         .where(*filters)
         .order_by(User.full_name, ElderlyPatient.patient_id)
         .limit(limit)
         .offset(offset)
     ).all()
+    if page:
+        total = page[0].total
+    elif offset:
+        total = db.scalar(
+            select(func.count(ElderlyPatient.patient_id))
+            .join(User, User.user_id == ElderlyPatient.user_id)
+            .where(*filters)
+        ) or 0
+    else:
+        total = 0
+    rows = [(patient, user) for patient, user, _total in page]
     patients = [patient for patient, _user in rows]
     summaries = _summary_map(db, patients)
     assignments = _assignments_for_actor(
