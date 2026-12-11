@@ -4,6 +4,7 @@ from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from app.admin.schema import AdminHousehold
 from app.users.model import UserRole
 
 
@@ -56,6 +57,32 @@ class PatientAccessRequest(BaseModel):
 
 
 class HouseholdSwitchRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    household_id: UUID
+
+
+class AdminLoginRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    email: str = Field(min_length=3, max_length=255)
+    password: str = Field(min_length=1, max_length=1024)
+
+
+class AdminIdentity(BaseModel):
+    user_id: UUID
+    full_name: str
+    role: Literal["CARE_ADMIN"]
+
+
+class AdminSelectionResponse(BaseModel):
+    actor: AdminIdentity
+    households: list[AdminHousehold]
+    selection_token: str
+    expires_at: datetime
+
+
+class AdminSelectHouseholdRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     household_id: UUID

@@ -3,6 +3,7 @@ from sqlalchemy.orm import Session
 
 from app.admin.dependencies import AdminContext, get_admin_context
 from app.admin.service import switch_household
+from app.auth.admin_router import router as admin_auth_router
 from app.auth.errors import AuthenticationError
 from app.auth.schema import (
     CaregiverLoginRequest,
@@ -97,3 +98,6 @@ def household_switch(
 ):
     response.headers["Cache-Control"] = "no-store"
     return switch_household(db, context.actor, payload.household_id, settings)
+
+
+router.include_router(admin_auth_router)

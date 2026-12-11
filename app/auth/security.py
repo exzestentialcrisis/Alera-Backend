@@ -144,3 +144,86 @@ def decode_access_token(
     except (KeyError, TypeError, ValueError) as exc:
         raise AuthenticationError("Invalid bearer token.") from exc
     return payload
+
+
+# Selection credentials cannot pass the unchanged access-token decoder.
+ADMIN_SELECTION_MINUTES = 5
+ADMIN_SELECTION_PURPOSE = "admin_household_selection"
+_ADMIN_SELECTION_HEADER = {"alg": JWT_ALGORITHM, "typ": "alera-admin-selection+jwt"}
+
+
+def _selection_key(secret: str) -> bytes:
+    return hmac.new(
+        secret.encode("utf-8"), b"alera:admin-household-selection:v1", hashlib.sha256
+    ).digest()
+
+
+def create_admin_selection_token(
+    *, user_id: UUID, secret: str, now: datetime | None = None,
+) -> tuple[str, datetime]:
+    if not secret:
+        raise ValueError("ALERA_JWT_SECRET must be configured.")
+    issued_at = now or datetime.now(timezone.utc)
+    expires_at = issued_at + timedelta(minutes=ADMIN_SELECTION_MINUTES)
+    payload = {
+        "sub": str(user_id),
+        "iss": JWT_ISSUER,
+        "purpose": ADMIN_SELECTION_PURPOSE,
+        "iat": int(issued_at.timestamp()),
+        "exp": int(expires_at.timestamp()),
+    }
+    parts = [
+        _encode_base64url(
+            json.dumps(item, separators=(",", ":"), sort_keys=True).encode("utf-8")
+        )
+        for item in (_ADMIN_SELECTION_HEADER, payload)
+    ]
+    signing_input = ".".join(parts)
+    signature = hmac.new(
+        _selection_key(secret), signing_input.encode("ascii"), hashlib.sha256
+    ).digest()
+    return f"{signing_input}.{_encode_base64url(signature)}", expires_at
+
+
+def decode_admin_selection_token(
+    token: str, *, secret: str, now: datetime | None = None,
+) -> UUID:
+    failure = AuthenticationError("Invalid or expired selection credential.")
+    if not secret or len(token) > 4096:
+        raise failure
+    try:
+        header_text, payload_text, signature_text = token.split(".")
+        # Reject alternate encodings and non-ASCII input rather than accepting
+        # the permissive base64 decoder's ignored characters.
+        parts = [header_text, payload_text, signature_text]
+        raw = [_decode_base64url(part) for part in parts]
+        if any(_encode_base64url(value) != part for value, part in zip(raw, parts)):
+            raise failure
+        expected = hmac.new(
+            _selection_key(secret),
+            f"{header_text}.{payload_text}".encode("ascii"),
+            hashlib.sha256,
+        ).digest()
+        if not hmac.compare_digest(raw[2], expected):
+            raise failure
+        header = json.loads(raw[0])
+        payload = json.loads(raw[1])
+        if header != _ADMIN_SELECTION_HEADER or not isinstance(payload, dict):
+            raise failure
+        if set(payload) != {"sub", "iss", "purpose", "iat", "exp"}:
+            raise failure
+        if payload["iss"] != JWT_ISSUER or payload["purpose"] != ADMIN_SELECTION_PURPOSE:
+            raise failure
+        issued, expires = payload["iat"], payload["exp"]
+        current = int((now or datetime.now(timezone.utc)).timestamp())
+        if (
+            type(issued) is not int or type(expires) is not int
+            or issued > current or expires <= current
+            or expires - issued != ADMIN_SELECTION_MINUTES * 60
+        ):
+            raise failure
+        if not isinstance(payload["sub"], str):
+            raise failure
+        return UUID(payload["sub"])
+    except (ValueError, TypeError, binascii.Error, UnicodeError) as exc:
+        raise failure from exc
