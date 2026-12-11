@@ -86,3 +86,24 @@ class AdminSelectHouseholdRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     household_id: UUID
+
+
+class CaregiverBootstrapResponse(BaseModel):
+    setup_required: Literal[True]
+    bootstrap_token: str
+    token_type: Literal["bearer"] = "bearer"
+    expires_at: datetime
+    actor: ActorProfile
+    email: str
+    phone_number: str | None
+
+
+class CaregiverSetupRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    new_password: str = Field(min_length=12, max_length=1024)
+    confirm_password: str = Field(min_length=12, max_length=1024)
+
+
+class CaregiverSetupResponse(BaseModel):
+    status: Literal["SETUP_COMPLETE"]
+    login_required: Literal[True]

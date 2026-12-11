@@ -7,6 +7,7 @@ from sqlalchemy.orm import Session
 from app.core.config import Settings, get_settings
 from app.db.database import get_db
 from app.users.model import User
+from app.household_access.membership import managed_membership, managed_operational
 
 
 async def get_development_actor(
@@ -23,4 +24,7 @@ async def get_development_actor(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="Actor user not found.",
         )
+    member = managed_membership(db, actor.user_id)
+    if member is not None and not managed_operational(db, actor, member, member.household_id):
+        raise HTTPException(403, "Development identity unavailable.")
     return actor

@@ -42,3 +42,8 @@ def read_residents(
     response.headers["Cache-Control"] = "no-store"
     return resident_roster(db, household_id, archived=archived, search=search,
                            limit=limit, offset=offset)
+
+
+from app.admin.caregiver_router import router as caregiver_admin_router
+
+router.include_router(caregiver_admin_router)

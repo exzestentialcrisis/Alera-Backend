@@ -2,7 +2,7 @@ name: Backend CI
 
 on:
   pull_request:
-    branches: [master, feature/admin-dashboard-m1a]
+    branches: [master, feature/admin-dashboard-m1a, feature/admin-identity-first-login]
   push:
     branches: [master]
   workflow_dispatch:

@@ -6,6 +6,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.core.time import utc_now
+from app.household_access.membership import managed_membership, managed_operational
 from app.household_access.errors import (
     AccessConflictError,
     AccessForbiddenError,
@@ -97,6 +98,9 @@ def create_assignment(
         raise AccessConflictError("The assigned user must have the CAREGIVER role.")
     if caregiver.account_status in {AccountStatus.DISABLED, AccountStatus.ARCHIVED}:
         raise AccessConflictError("The caregiver account is disabled or archived.")
+    member = managed_membership(db, caregiver.user_id)
+    if member is not None and not managed_operational(db, caregiver, member, household_id):
+        raise AccessConflictError("Managed caregiver is not eligible for assignment.")
     patient = db.get(ElderlyPatient, patient_id)
     if (
         patient is None

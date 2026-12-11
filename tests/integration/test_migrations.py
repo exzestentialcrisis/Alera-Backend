@@ -121,6 +121,13 @@ def test_fresh_upgrade_downgrade_and_reupgrade(test_database_url):
                     },
                 )
         migrate(temporary_url.render_as_string(hide_password=False), "upgrade", "head")
+        # M2A additive upgrade leaves all historical households unresolved.
+        assert "managed_caregiver_memberships" in inspect(engine).get_table_names()
+        assert "household_type" in {c["name"] for c in inspect(engine).get_columns("households")}
+        with engine.connect() as connection:
+            assert connection.execute(text("SELECT count(*) FROM households WHERE household_type IS NOT NULL")).scalar_one() == 0
+            assert connection.execute(text("SELECT count(*) FROM managed_caregiver_memberships")).scalar_one() == 0
+
         inspector = inspect(engine)
         assert {
             "users",

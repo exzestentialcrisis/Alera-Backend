@@ -2,6 +2,8 @@ from sqlalchemy import func, select, update
 from sqlalchemy.orm import Session
 
 from app.auth.errors import AuthenticationError
+from app.auth.caregiver_setup import pending_login
+from app.household_access.membership import managed_membership, managed_operational, legacy_assigned
 from app.auth.schema import (
     CaregiverLoginRequest,
     HouseholdValidationRequest,
@@ -43,36 +45,29 @@ def authenticate_caregiver(
             Household.archived_at.is_(None),
         )
     )
-    user = db.scalar(
-        select(User).where(func.lower(User.email) == credentials.email.strip().lower())
-    )
-    if (
-        household is None
-        or user is None
-        or user.account_status is not AccountStatus.ACTIVE
-        or user.role not in {UserRole.CAREGIVER, UserRole.CARE_ADMIN}
-        or not verify_password(credentials.password, user.password_hash)
-    ):
+    # Reject ambiguous case-normalized legacy emails rather than choosing one.
+    users = db.scalars(select(User).where(
+        func.lower(User.email) == credentials.email.strip().lower()
+    ).limit(2)).all()
+    user = users[0] if len(users) == 1 else None
+    if household is None or user is None or user.role not in {UserRole.CAREGIVER, UserRole.CARE_ADMIN}:
+        raise failure
+    member = managed_membership(db, user.user_id)
+    if member is not None:
+        user = db.scalar(select(User).where(User.user_id == user.user_id)
+                         .with_for_update().execution_options(populate_existing=True))
+        member = managed_membership(db, user.user_id, lock=True)
+        if member.setup_completed_at is None:
+            return pending_login(db, user, household, member, credentials.password, settings)
+        if not managed_operational(db, user, member, household.household_id):
+            raise failure
+    if user.account_status is not AccountStatus.ACTIVE or not verify_password(credentials.password, user.password_hash):
         raise failure
 
     if user.role is UserRole.CARE_ADMIN:
         authorized = household.created_by_user_id == user.user_id
     else:
-        authorized = db.scalar(
-            select(CaregiverPatientAssignment.assignment_id)
-            .join(
-                ElderlyPatient,
-                ElderlyPatient.patient_id
-                == CaregiverPatientAssignment.patient_id,
-            )
-            .where(
-                CaregiverPatientAssignment.caregiver_user_id == user.user_id,
-                CaregiverPatientAssignment.unassigned_at.is_(None),
-                ElderlyPatient.household_id == household.household_id,
-                ElderlyPatient.archived_at.is_(None),
-            )
-            .limit(1)
-        ) is not None
+        authorized = member is not None or legacy_assigned(db, user.user_id, household.household_id)
     if not authorized:
         raise failure
 
