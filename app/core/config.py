@@ -13,6 +13,13 @@ class Settings(BaseSettings):
     database_url: str | None = None
     sql_echo: bool = False
 
+    # Dedicated send-only onboarding transport, never enabled implicitly.
+    onboarding_email_enabled: bool = False
+    gmail_client_id: SecretStr | None = None
+    gmail_client_secret: SecretStr | None = None
+    gmail_refresh_token: SecretStr | None = None
+    gmail_sender: str | None = None
+
     fcm_enabled: bool = False
     firebase_project_id: str | None = None
     firebase_service_account_json: SecretStr | None = None

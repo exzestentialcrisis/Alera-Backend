@@ -146,6 +146,7 @@ def event_payload(patient: ElderlyPatient) -> dict:
 @pytest.fixture(autouse=True)
 def disable_real_push_delivery(monkeypatch):
     # Tests explicitly inject mocked FCM transport/settings when exercising delivery.
+    monkeypatch.setenv("ONBOARDING_EMAIL_ENABLED", "false")
     monkeypatch.setenv("FCM_ENABLED", "false")
     monkeypatch.delenv("FIREBASE_SERVICE_ACCOUNT_JSON", raising=False)
     get_settings.cache_clear()
