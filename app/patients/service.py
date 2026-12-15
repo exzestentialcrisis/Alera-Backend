@@ -624,18 +624,31 @@ def update_monitoring_settings(
 def create_patient(
     db: Session, actor: User, household_id: UUID, payload: PatientCreate
 ) -> PatientCreated:
-    household = db.get(Household, household_id)
+    # Serialize self-assignment with administrative transfer/deactivation.
+    # Admin writers lock admin -> household; caregiver writers lock household
+    # -> caregiver -> membership. Setup/resend lock user -> membership.
+    if actor.role is UserRole.CARE_ADMIN:
+        actor = db.scalar(select(User).where(User.user_id == actor.user_id)
+                          .with_for_update().execution_options(populate_existing=True))
+    household = db.scalar(select(Household).where(Household.household_id == household_id)
+                          .with_for_update().execution_options(populate_existing=True))
+    if actor is not None and actor.role is not UserRole.CARE_ADMIN:
+        actor = db.scalar(select(User).where(User.user_id == actor.user_id)
+                          .with_for_update().execution_options(populate_existing=True))
     permitted = False
     if (
-        actor.account_status is AccountStatus.ACTIVE
+        actor is not None
+        and actor.account_status is AccountStatus.ACTIVE
         and household is not None
         and household.household_status is HouseholdStatus.ACTIVE
         and household.archived_at is None
     ):
         if actor.role is UserRole.CARE_ADMIN:
-            permitted = household.created_by_user_id == actor.user_id
+            # M3 will provide an assigned institutional registration flow.
+            permitted = (household.created_by_user_id == actor.user_id
+                         and household.household_type != "INSTITUTIONAL")
         elif actor.role is UserRole.CAREGIVER:
-            member = managed_membership(db, actor.user_id)
+            member = managed_membership(db, actor.user_id, lock=True)
             permitted = managed_operational(db, actor, member, household_id) if member is not None else (
                 db.scalar(
                     select(CaregiverPatientAssignment.assignment_id)

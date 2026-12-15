@@ -1,7 +1,7 @@
 import uuid
 from datetime import datetime
 
-from sqlalchemy import Boolean, CheckConstraint, DateTime, ForeignKey, Index, Integer, String, text
+from sqlalchemy import Boolean, CheckConstraint, DateTime, ForeignKey, Index, Integer, String, UniqueConstraint, text
 from sqlalchemy.dialects.postgresql import UUID
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -32,6 +32,7 @@ class CaregiverPatientAssignment(Base):
                 "unassigned_at IS NULL AND assignment_role = 'BACKUP'"
             ),
         ),
+        UniqueConstraint("previous_assignment_id", name="uq_caregiver_assignment_previous"),
         CheckConstraint(
             "assignment_role IN ('PRIMARY', 'BACKUP')",
             name="ck_caregiver_patient_assignments_role",
@@ -63,6 +64,15 @@ class CaregiverPatientAssignment(Base):
     unassigned_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True), nullable=True
     )
+    # Populated only by atomic administrative transfers. Existing assignment
+    # rows remain intact, with no inferred history or rewritten attribution.
+    previous_assignment_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("caregiver_patient_assignments.assignment_id",
+                   name="fk_caregiver_assignment_previous"),
+        nullable=True,
+    )
+    transfer_reason: Mapped[str | None] = mapped_column(String(500), nullable=True)
 
 
 class PatientAccessCode(Base):
