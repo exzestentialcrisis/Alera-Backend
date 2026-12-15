@@ -1,12 +1,14 @@
 from concurrent.futures import ThreadPoolExecutor
 from datetime import timedelta
+from queue import Queue
 from threading import Barrier
+from time import monotonic, sleep
 from unittest.mock import Mock
 from uuid import UUID, uuid4
 
 import pytest
 from fastapi import HTTPException
-from sqlalchemy import select
+from sqlalchemy import event, select, text
 from sqlalchemy.orm import Session
 
 from app.admin.assignment_schema import CaregiverDeactivation, ResidentTransfer
@@ -29,9 +31,10 @@ from app.household_access.service import create_assignment, unassign
 from app.households.model import Household
 from app.monitoring_devices.model import MonitoringDevice, MonitoringDeviceType, DeviceConnectionStatus
 from app.notifications import service as alert_delivery
+from app.patients.errors import PatientNotFoundError
 from app.patients.model import ElderlyPatient
 from app.patients.schema import PatientCreate
-from app.patients.service import create_patient
+from app.patients.service import archive_patient, create_patient
 from app.reminders import notification_service as reminder_delivery
 from app.reminders.enums import ReminderCategory, ReminderNotificationChannel, ReminderOccurrenceStatus
 from app.reminders.model import ReminderOccurrence, ReminderTemplate
@@ -459,3 +462,107 @@ def test_concurrent_pending_setup_and_disable(api_app, db_session, integration_e
     assert member.credential_revision != revision
     assert user.account_status is (AccountStatus.ACTIVE if outcomes[0] == "ok" else AccountStatus.DISABLED)
     assert member.active == (outcomes[0] == "ok")
+
+
+@pytest.mark.parametrize("first_operation", ["transfer", "archive"])
+def test_concurrent_transfer_and_archive_revalidate_locked_resident(
+    db_session, integration_engine, institutional, first_operation,
+):
+    s, db = institutional, db_session
+    aid, hid, pid = s["admin"].user_id, s["first"].household_id, s["patient"].patient_id
+    outgoing_id = s["caregiver"].user_id
+    incoming_id = managed(db, s["first"]).user_id
+    previous_id = active(db, pid)[0].assignment_id
+    code = PatientAccessCode(
+        patient_id=pid, code_hash="synthetic-archive-race-hash",
+        created_by_user_id=outgoing_id, expires_at=utc_now() + timedelta(hours=1),
+    )
+    db.add(code)
+    db.commit()
+    code_id = code.access_code_id
+    db.rollback()
+
+    def transfer(session):
+        return transfer_resident(
+            session, admin_context(session, aid, hid), hid, pid,
+            ResidentTransfer(
+                expected_current_assignment_id=previous_id,
+                incoming_caregiver_user_id=incoming_id, confirmed=True,
+            ),
+        )
+
+    def archive(session):
+        result = archive_patient(session, session.get(User, outgoing_id), pid)
+        session.commit()
+        return result
+
+    # The first real service operation reaches before_commit with the
+    # resident lock held and its writes flushed, but not visible to others.
+    # Start the competing real service in a distinct PostgreSQL transaction
+    # and prove it is blocked by the first backend before permitting commit.
+    pids = Queue()
+    first = transfer if first_operation == "transfer" else archive
+    second = archive if first_operation == "transfer" else transfer
+
+    def compete():
+        with Session(integration_engine) as session:
+            session.execute(text("SET TRANSACTION ISOLATION LEVEL READ COMMITTED"))
+            session.execute(text("SET LOCAL lock_timeout = '20s'"))
+            pids.put(session.scalar(text("SELECT pg_backend_pid()")))
+            try:
+                second(session)
+                return "unexpected-success"
+            except PatientNotFoundError:
+                session.rollback()
+                return "PATIENT_NOT_FOUND"
+            except HTTPException as exc:
+                session.rollback()
+                assert exc.status_code == 409
+                return exc.detail["code"]
+
+    future = None
+    # Close/rollback the first session before joining the worker on failure.
+    with ThreadPoolExecutor(max_workers=1) as pool, Session(integration_engine) as session:
+        session.execute(text("SET TRANSACTION ISOLATION LEVEL READ COMMITTED"))
+        first_pid = session.scalar(text("SELECT pg_backend_pid()"))
+
+        def wait_for_competitor(_session):
+            nonlocal future
+            future = pool.submit(compete)
+            waiting_pid = pids.get(timeout=10)
+            deadline = monotonic() + 10
+            with integration_engine.connect() as observer:
+                while first_pid not in observer.execute(
+                    text("SELECT pg_blocking_pids(:pid)"), {"pid": waiting_pid}
+                ).scalar_one():
+                    assert not future.done(), "Competing operation did not wait for the resident lock"
+                    assert monotonic() < deadline, "Expected PostgreSQL lock wait not observed"
+                    sleep(0.02)
+
+        event.listen(session, "before_commit", wait_for_competitor, once=True)
+        first(session)
+        assert future is not None
+        outcome = future.result(timeout=25)
+
+    db.expire_all()
+    patient = db.get(ElderlyPatient, pid)
+    stored_code = db.get(PatientAccessCode, code_id)
+    rows = active(db, pid)
+    assert len(rows) == 1
+    if first_operation == "transfer":
+        assert outcome == "PATIENT_NOT_FOUND"
+        assert patient.archived_at is None
+        assert stored_code.revoked_at is None and stored_code.used_at is None
+        assert rows[0].caregiver_user_id == incoming_id
+        assert rows[0].previous_assignment_id == previous_id
+    else:
+        assert outcome == "RESIDENT_ARCHIVED"
+        assert patient.archived_at is not None
+        assert stored_code.revoked_at == patient.archived_at
+        assert stored_code.used_at is None
+        assert rows[0].assignment_id == previous_id
+        assert rows[0].caregiver_user_id == outgoing_id
+        # Normal archive retries still return the original timestamp.
+        result = archive_patient(db, db.get(User, outgoing_id), pid)
+        assert result["archived_at"] == patient.archived_at
+        db.commit()
