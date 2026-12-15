@@ -10,7 +10,7 @@ from app.core.time import utc_now
 from app.households.model import HouseholdStatus
 from app.users.model import AccountStatus, User, UserRole
 from tests.integration.test_admin_dashboard_m1a import (
-    HOUSEHOLDS, SWITCH, roster, scope,
+    HOUSEHOLDS, SWITCH, roster, scope, web_admin_session,
 )
 from tests.integration.test_caregiver_auth import JWT_SECRET, api_app, login, request
 from tests.integration.test_patient_creation import headers
@@ -185,7 +185,7 @@ def test_selection_rejects_invalid_credentials(api_app, scope, kind):
             head, payload, signature = token.split(".")
             token = ".".join((head, payload, ("A" if signature[0] != "A" else "B") + signature[1:]))
         else:
-            token = login(api_app, target.household_code, admin.email, "admin-password").json()["access_token"]
+            token = web_admin_session(api_app, admin, target).json()["access_token"]
         response = exchange(api_app, token, target.household_id)
     assert response.status_code == 401
     assert response.json() == {"detail": "Invalid or expired selection credential."}
@@ -221,3 +221,35 @@ def test_existing_mobile_caregiver_and_patient_bearers_remain_valid(api_app, db_
     assert request(api_app, "GET", "/api/v1/health-events/history",
                    headers=headers(scope["patient_user"], scope["first"]),
                    params={"metric_type": "HEART_RATE"}).status_code == 200
+
+
+def test_legacy_admin_bearer_expiry_and_switch_contract(api_app, scope):
+    # Construct synthetic legacy tokens with the same existing JWT format;
+    # the retired password endpoint cannot issue them anymore.
+    from app.auth.security import create_access_token
+
+    admin, first, second = (scope[k] for k in ("admin", "first", "second"))
+    issued = utc_now()
+    token, expires = create_access_token(
+        user_id=admin.user_id, household_id=first.household_id,
+        secret=JWT_SECRET, expires_minutes=1, now=issued,
+    )
+    auth = bearer(token)
+    assert request(api_app, "GET", HOUSEHOLDS, headers=auth).status_code == 200
+    assert request(api_app, "GET", roster(second), headers=auth).status_code == 403
+    assert request(api_app, "GET", "/api/v1/auth/caregiver/session", headers=auth).status_code == 403
+    switched = request(api_app, "POST", SWITCH, headers=auth,
+                       json={"household_id": str(second.household_id)})
+    assert switched.status_code == 200
+    claims = decode_access_token(switched.json()["access_token"], secret=JWT_SECRET)
+    assert claims["household_id"] == str(second.household_id)
+    assert claims["exp"] > int(expires.timestamp())
+    assert request(api_app, "GET", roster(second),
+                   headers=bearer(switched.json()["access_token"])).status_code == 200
+    expired, _ = create_access_token(
+        user_id=admin.user_id, household_id=first.household_id,
+        secret=JWT_SECRET, expires_minutes=1, now=issued-timedelta(minutes=2),
+    )
+    assert request(api_app, "GET", HOUSEHOLDS, headers=bearer(expired)).status_code == 401
+    assert request(api_app, "POST", SWITCH, headers=bearer(expired),
+                   json={"household_id": str(second.household_id)}).status_code == 401

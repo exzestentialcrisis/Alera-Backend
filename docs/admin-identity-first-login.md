@@ -1,8 +1,9 @@
 # M1B.2 — Admin identity-first authentication
 
-Additive contract on the M1A feature branch. No change to existing mobile login,
-patient access, scoped household switching, roster, monitoring or notification
-routes. No new database tables or external service.
+Historical M1B.2 contract on the M1A feature branch. M2H adds rate limiting
+and retires CARE_ADMIN password login through the caregiver endpoint. Regular
+caregiver and patient access, scoped household switching, roster, monitoring
+and notification routes retain their existing behavior.
 
 ## 1. POST /api/v1/auth/admin/login
 
@@ -69,6 +70,9 @@ with that scoped token, not the selection credential.
 ## Errors and cache behavior
 
 Both endpoints send Cache-Control: no-store on success and handled 401/403/422.
+M2H adds admin-login-only 429 (generic detail, Retry-After in seconds) and
+503 (generic limiter unavailability), both no-store. See [M2H login abuse
+protection](admin-login-abuse-protection.md).
 401 login: {"detail":"Invalid email or password."}.
 401 selection: {"detail":"Invalid or expired selection credential."}.
 Both 401s include WWW-Authenticate: Bearer.
@@ -94,9 +98,13 @@ role/account/ownership checks are current. No single-use/revocation promise.
 Use TLS, keep tokens in memory, discard selection credentials after success or
 sign-out, and return to login on expiry. The fictional web adapter may consume
 tokens once; that is not the real server contract. Credential-bearing request
-bodies and tokens must not be logged. Existing service has no dedicated
-distributed login throttling; release-level abuse controls and browser integration
-remain review gates rather than new infrastructure in this slice.
+bodies and tokens must not be logged. M2H adds PostgreSQL-backed throttling only to this identity-first login endpoint.
+The legacy mobile caregiver login now rejects CARE_ADMIN before password verification
+with its existing generic 401. Regular caregiver login, managed setup, patient
+enrollment and other endpoints retain their existing behavior. Unexpired legacy
+admin tokens remain subject to the existing bearer and switch contracts; see M2H
+for cutover implications.
+Broader abuse controls and browser integration remain separate review gates.
 
 ## Review
 

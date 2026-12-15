@@ -20,3 +20,5 @@ from app.reminders.model import (
 )
 
 from app.activity.model import ActivityData, ActivityDailyData, ActivitySession
+
+from app.auth.admin_login_budget_model import AdminLoginBudget

@@ -8,6 +8,7 @@ from sqlalchemy.orm import Session
 
 from app.admin.service import list_households, switch_household
 from app.auth.errors import AuthenticationError
+from app.auth.admin_login_limit import normalize_identity
 from app.auth.schema import AdminLoginRequest
 from app.auth.security import (
     create_admin_selection_token,
@@ -29,11 +30,16 @@ def authenticate_admin(
 ) -> dict:
     # The DB uniqueness constraint is case-sensitive; refuse ambiguous
     # normalized identities rather than arbitrarily choosing an account.
-    matches = db.scalars(
-        select(User).where(
-            func.lower(User.email) == credentials.email.strip().lower()
-        ).limit(2)
-    ).all()
+    identity = normalize_identity(credentials.email)
+    # PostgreSQL text cannot contain NUL or unpaired Unicode surrogates.
+    # Schema-valid but unqueryable identities follow the same dummy-hash path.
+    matches = []
+    if identity and "\x00" not in identity and not any(
+        0xD800 <= ord(character) <= 0xDFFF for character in identity
+    ):
+        matches = db.scalars(
+            select(User).where(func.lower(User.email) == identity).limit(2)
+        ).all()
     user = matches[0] if len(matches) == 1 else None
     password_ok = verify_password(
         credentials.password,
