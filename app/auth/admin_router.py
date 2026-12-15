@@ -8,6 +8,7 @@ from sqlalchemy.orm import Session
 from app.auth.admin_identity import authenticate_admin, select_admin_household
 from app.auth.dependencies import bearer_scheme
 from app.auth.errors import AuthenticationError
+from app.auth.admin_login_limit import reserve_admin_login, AdminLoginLimited, AdminLoginUnavailable
 from app.auth.schema import (
     AdminLoginRequest,
     AdminSelectHouseholdRequest,
@@ -47,12 +48,31 @@ class _AdminAuthRoute(APIRoute):
 router = APIRouter(prefix="/admin", route_class=_AdminAuthRoute)
 
 
-@router.post("/login", response_model=AdminSelectionResponse)
+@router.post(
+    "/login",
+    response_model=AdminSelectionResponse,
+    responses={
+        429: {"description": "Login attempt budget exhausted; retry after the indicated delay."},
+        503: {"description": "Administrative login temporarily unavailable."},
+    },
+)
 def admin_login(
     payload: AdminLoginRequest,
     db: Session = Depends(get_db),
     settings: Settings = Depends(get_settings),
 ):
+    try:
+        reserve_admin_login(db, payload.email, settings)
+    except AdminLoginLimited as exc:
+        raise HTTPException(
+            status_code=429, detail="Too many login attempts. Try again later.",
+            headers={"Retry-After": str(exc.retry_after)},
+        ) from None
+    except AdminLoginUnavailable:
+        raise HTTPException(
+            status_code=503, detail="Administrative login temporarily unavailable.",
+        ) from None
+
     try:
         return authenticate_admin(db, payload, settings)
     except AuthenticationError as exc:

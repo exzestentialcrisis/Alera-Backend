@@ -69,6 +69,9 @@ with that scoped token, not the selection credential.
 ## Errors and cache behavior
 
 Both endpoints send Cache-Control: no-store on success and handled 401/403/422.
+M2H adds admin-login-only 429 (generic detail, Retry-After in seconds) and
+503 (generic limiter unavailability), both no-store. See [M2H login abuse
+protection](admin-login-abuse-protection.md).
 401 login: {"detail":"Invalid email or password."}.
 401 selection: {"detail":"Invalid or expired selection credential."}.
 Both 401s include WWW-Authenticate: Bearer.
@@ -94,9 +97,10 @@ role/account/ownership checks are current. No single-use/revocation promise.
 Use TLS, keep tokens in memory, discard selection credentials after success or
 sign-out, and return to login on expiry. The fictional web adapter may consume
 tokens once; that is not the real server contract. Credential-bearing request
-bodies and tokens must not be logged. Existing service has no dedicated
-distributed login throttling; release-level abuse controls and browser integration
-remain review gates rather than new infrastructure in this slice.
+bodies and tokens must not be logged. M2H adds PostgreSQL-backed throttling only to this identity-first login endpoint.
+The legacy mobile caregiver login (including CARE_ADMIN with household code),
+patient enrollment and other endpoints retain their existing behavior.
+Broader abuse controls and browser integration remain separate review gates.
 
 ## Review
 
