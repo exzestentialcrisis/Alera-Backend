@@ -12,7 +12,7 @@ from app.admin.dependencies import AdminContext
 from app.admin.caregiver_schema import ManagedCaregiverCreate
 from app.auth.security import hash_password
 from app.core.time import utc_now
-from app.household_access.membership import managed_membership
+from app.household_access.membership import managed_membership, membership_household, has_foreign_assignment
 from app.household_access.model import CaregiverPatientAssignment, ManagedCaregiverMembership
 from app.households.model import Household, HouseholdStatus
 from app.notifications.onboarding_email import OnboardingEmailTransport
@@ -105,35 +105,70 @@ def _require_transport(transport):
         raise HTTPException(503, "Credential delivery unavailable.")
 
 
-def _replace_and_deliver(db, household, user, member, transport):
-    # Held row locks serialize replacement with setup. The only adapter in
-    # this milestone is the bounded fake; never enable a real network sender
-    # in this transaction without revisiting failure/timeout semantics.
-    temporary = secrets.token_urlsafe(24)
-    user.password_hash = hash_password(temporary)
-    member.credential_revision = uuid4()
-    member.delivery_status = "FAILED"
-    member.last_delivery_attempt_at = utc_now()
-    member.failed_attempts = 0
-    member.blocked_until = None
-    db.flush()
-    try:
-        transport.send_temporary_credentials(email=user.email, household_code=household.household_code,
-                                             temporary_password=temporary)
-    except Exception:
-        # No raw exception or credential logging. The new password is blocked
-        # until a successful replacement; previous bootstrap is invalidated.
-        pass
-    else:
-        member.delivery_status = "SENT"
-    finally:
-        del temporary
+def _commit_credential_state(db):
     try:
         db.commit()
     except Exception:
         db.rollback()
-        raise HTTPException(503, "Credential update unavailable.") from None
-    return _payload(db, user, member, household.household_id)
+        raise HTTPException(503, "Credential update unavailable. Refresh caregiver details.") from None
+
+
+def _replace_and_deliver(db, household, user, member, transport):
+    # Phase 1: the existing lock protocol serializes replacement with setup,
+    # deactivation and creation. Persist only a hash and blocked revision.
+    # Capture primitives before commit: no ORM reads/transaction during I/O.
+    user_id = user.user_id
+    household_id = household.household_id
+    email = user.email
+    household_code = household.household_code
+    temporary = secrets.token_urlsafe(24)
+    revision = uuid4()
+    try:
+        user.password_hash = hash_password(temporary)
+        member.credential_revision = revision
+        member.delivery_status = "FAILED"
+        member.last_delivery_attempt_at = utc_now()
+        member.failed_attempts = 0
+        member.blocked_until = None
+        _commit_credential_state(db)
+
+        # Phase 2: no DB locks or transaction span the network call.
+        # Failure/unknown acceptance leaves the durable revision blocked.
+        accepted = False
+        try:
+            transport.send_temporary_credentials(email=email, household_code=household_code,
+                                                 temporary_password=temporary)
+        except Exception:
+            # Never log provider exceptions, message content or credentials.
+            pass
+        else:
+            accepted = True
+    finally:
+        del temporary
+
+    # Phase 3: reacquire only user -> membership in the established order.
+    # A newer resend, deactivation or completed setup always wins. A late
+    # provider response must never alter another revision or account state.
+    current_user = db.scalar(select(User).where(User.user_id == user_id)
+                             .with_for_update().execution_options(populate_existing=True))
+    current_member = managed_membership(db, user_id, lock=True)
+    if (current_user is None or current_member is None
+            or current_user.role is not UserRole.CAREGIVER
+            or current_user.account_status is not AccountStatus.INACTIVE
+            or not current_member.active or current_member.setup_completed_at is not None
+            or current_member.household_id != household_id
+            or current_member.credential_revision != revision
+            or current_member.delivery_status != "FAILED"
+            or current_user.email != email
+            or membership_household(db, current_member) is None
+            or has_foreign_assignment(db, current_member)):
+        db.rollback()
+        raise HTTPException(409, "Caregiver state changed. Refresh caregiver details.")
+    if accepted:
+        current_member.delivery_status = "SENT"
+    result = _payload(db, current_user, current_member, household_id)
+    _commit_credential_state(db)
+    return result
 
 
 def create_managed_caregiver(db: Session, household: Household, payload: ManagedCaregiverCreate,
@@ -154,6 +189,8 @@ def create_managed_caregiver(db: Session, household: Household, payload: Managed
         member = ManagedCaregiverMembership(user_id=user.user_id, household_id=household.household_id,
                                            delivery_status="FAILED")
         db.add(member)
+        # Detect any insert/uniqueness conflict before entering delivery.
+        db.flush()
         return _replace_and_deliver(db, household, user, member, transport)
     except IntegrityError:
         db.rollback()
