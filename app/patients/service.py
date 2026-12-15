@@ -20,7 +20,9 @@ from app.event_evaluations.model import EvaluationSeverity
 from app.health_events.model import HealthEvent, MetricType, ValidationStatus
 from app.household_access.errors import AccessForbiddenError
 from app.household_access.membership import managed_membership, managed_operational
-from app.household_access.model import CaregiverPatientAssignment, PatientAccessCode
+from app.household_access.model import (
+    CaregiverPatientAssignment, ManagedCaregiverMembership, PatientAccessCode,
+)
 from app.households.model import Household, HouseholdStatus
 from app.monitoring_devices.model import MonitoringDevice
 from app.patients.errors import PatientNotFoundError
@@ -624,18 +626,31 @@ def update_monitoring_settings(
 def create_patient(
     db: Session, actor: User, household_id: UUID, payload: PatientCreate
 ) -> PatientCreated:
-    household = db.get(Household, household_id)
+    # Serialize self-assignment with administrative transfer/deactivation.
+    # Admin writers lock admin -> household; caregiver writers lock household
+    # -> caregiver -> membership. Setup/resend lock user -> membership.
+    if actor.role is UserRole.CARE_ADMIN:
+        actor = db.scalar(select(User).where(User.user_id == actor.user_id)
+                          .with_for_update().execution_options(populate_existing=True))
+    household = db.scalar(select(Household).where(Household.household_id == household_id)
+                          .with_for_update().execution_options(populate_existing=True))
+    if actor is not None and actor.role is not UserRole.CARE_ADMIN:
+        actor = db.scalar(select(User).where(User.user_id == actor.user_id)
+                          .with_for_update().execution_options(populate_existing=True))
     permitted = False
     if (
-        actor.account_status is AccountStatus.ACTIVE
+        actor is not None
+        and actor.account_status is AccountStatus.ACTIVE
         and household is not None
         and household.household_status is HouseholdStatus.ACTIVE
         and household.archived_at is None
     ):
         if actor.role is UserRole.CARE_ADMIN:
-            permitted = household.created_by_user_id == actor.user_id
+            # M3 will provide an assigned institutional registration flow.
+            permitted = (household.created_by_user_id == actor.user_id
+                         and household.household_type != "INSTITUTIONAL")
         elif actor.role is UserRole.CAREGIVER:
-            member = managed_membership(db, actor.user_id)
+            member = managed_membership(db, actor.user_id, lock=True)
             permitted = managed_operational(db, actor, member, household_id) if member is not None else (
                 db.scalar(
                     select(CaregiverPatientAssignment.assignment_id)
@@ -714,6 +729,7 @@ def create_patient(
 
 def archive_patient(db: Session, actor: User, patient_id: UUID):
     """Soft archive within profile-edit scope; preserve history and retry safety."""
+    actor_id, actor_role = actor.user_id, actor.role
     patient = db.scalar(
         select(ElderlyPatient)
         .where(
@@ -721,9 +737,43 @@ def archive_patient(db: Session, actor: User, patient_id: UUID):
             ElderlyPatient.patient_id.in_(_patient_scope(actor, include_archived=True)),
         )
         .with_for_update()
+        .execution_options(populate_existing=True)
     )
     if patient is None:
         raise PatientNotFoundError("Patient not found.")
+
+    # READ COMMITTED takes a snapshot when each statement starts. If the
+    # resident lock was held by a transfer, the first query may still see
+    # the outgoing assignment even after that transfer has committed.
+    # Recheck current scope and account/membership with fresh reads while
+    # holding the resident lock, without taking actor/household locks in
+    # reverse order. Transfer cannot change this assignment until we commit.
+    current = db.execute(
+        select(User, ManagedCaregiverMembership)
+        .outerjoin(
+            ManagedCaregiverMembership,
+            ManagedCaregiverMembership.user_id == User.user_id,
+        )
+        .where(User.user_id == actor_id)
+        .execution_options(populate_existing=True)
+    ).one_or_none()
+    if current is None:
+        raise PatientNotFoundError("Patient not found.")
+    actor, member = current
+    if (
+        actor.role is not actor_role
+        or actor.account_status is not AccountStatus.ACTIVE
+        or (member is not None and not managed_operational(
+            db, actor, member, patient.household_id
+        ))
+        or db.scalar(
+            _patient_scope(actor, include_archived=True).where(
+                ElderlyPatient.patient_id == patient_id
+            )
+        ) is None
+    ):
+        raise PatientNotFoundError("Patient not found.")
+
     if patient.archived_at is None:
         patient.archived_at = utc_now()
         for code in db.scalars(

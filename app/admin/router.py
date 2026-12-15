@@ -45,5 +45,7 @@ def read_residents(
 
 
 from app.admin.caregiver_router import router as caregiver_admin_router
+from app.admin.assignment_router import router as assignment_admin_router
 
 router.include_router(caregiver_admin_router)
+router.include_router(assignment_admin_router)

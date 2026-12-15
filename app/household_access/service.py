@@ -33,14 +33,26 @@ def _require_active_actor(actor: User) -> None:
 
 
 def _admin_household(db: Session, household_id: UUID, actor: User) -> Household:
+    # Same administrator -> household order as managed admin mutations.
+    # Lock before checking permissions, then hold through the caller's commit.
+    actor = db.scalar(select(User).where(User.user_id == actor.user_id)
+                      .with_for_update().execution_options(populate_existing=True))
+    if actor is None:
+        raise AccessForbiddenError("Actor is not permitted to manage this household.")
     _require_active_actor(actor)
-    household = db.get(Household, household_id)
+    household = db.scalar(select(Household).where(Household.household_id == household_id)
+                          .with_for_update().execution_options(populate_existing=True))
     if (
         actor.role is not UserRole.CARE_ADMIN
         or household is None
         or household.created_by_user_id != actor.user_id
         or household.household_status is HouseholdStatus.ARCHIVED
         or household.archived_at is not None
+    ):
+        raise AccessForbiddenError("Actor is not permitted to manage this household.")
+    if household.household_type == "INSTITUTIONAL" and (
+        household.household_status is not HouseholdStatus.ACTIVE
+        or actor.account_status is not AccountStatus.ACTIVE
     ):
         raise AccessForbiddenError("Actor is not permitted to manage this household.")
     return household
@@ -92,16 +104,23 @@ def create_assignment(
     actor: User,
     assignment_role: str = "PRIMARY",
 ) -> CaregiverPatientAssignment:
-    _admin_household(db, household_id, actor)
-    caregiver = db.get(User, caregiver_user_id)
+    household = _admin_household(db, household_id, actor)
+    # Deactivation, setup and resend use the same user -> membership order.
+    caregiver = db.scalar(select(User).where(User.user_id == caregiver_user_id)
+                          .with_for_update().execution_options(populate_existing=True))
     if caregiver is None or caregiver.role is not UserRole.CAREGIVER:
         raise AccessConflictError("The assigned user must have the CAREGIVER role.")
     if caregiver.account_status in {AccountStatus.DISABLED, AccountStatus.ARCHIVED}:
         raise AccessConflictError("The caregiver account is disabled or archived.")
-    member = managed_membership(db, caregiver.user_id)
+    member = managed_membership(db, caregiver.user_id, lock=True)
     if member is not None and not managed_operational(db, caregiver, member, household_id):
         raise AccessConflictError("Managed caregiver is not eligible for assignment.")
-    patient = db.get(ElderlyPatient, patient_id)
+    if household.household_type == "INSTITUTIONAL" and (
+        member is None or assignment_role != "PRIMARY"
+    ):
+        raise AccessConflictError("Institutional assignments require an eligible managed primary caregiver.")
+    patient = db.scalar(select(ElderlyPatient).where(ElderlyPatient.patient_id == patient_id)
+                        .with_for_update().execution_options(populate_existing=True))
     if (
         patient is None
         or patient.household_id != household_id
@@ -125,6 +144,13 @@ def create_assignment(
         raise AccessForbiddenError(
             "Cross-household caregiver assignment is not allowed."
         )
+    if household.household_type == "INSTITUTIONAL" and db.scalar(
+        select(CaregiverPatientAssignment.assignment_id).where(
+            CaregiverPatientAssignment.patient_id == patient_id,
+            CaregiverPatientAssignment.unassigned_at.is_(None),
+        ).limit(1)
+    ) is not None:
+        raise AccessConflictError("Use atomic resident transfer for an assigned institutional resident.")
     duplicate = db.scalar(
         select(CaregiverPatientAssignment.assignment_id).where(
             CaregiverPatientAssignment.caregiver_user_id == caregiver_user_id,
@@ -163,7 +189,9 @@ def create_assignment(
 def unassign(
     db: Session, household_id: UUID, assignment_id: UUID, actor: User
 ) -> CaregiverPatientAssignment:
-    _admin_household(db, household_id, actor)
+    household = _admin_household(db, household_id, actor)
+    if household.household_type == "INSTITUTIONAL":
+        raise AccessConflictError("Institutional residents must be transferred atomically.")
     assignment = db.scalar(
         select(CaregiverPatientAssignment)
         .join(ElderlyPatient)
