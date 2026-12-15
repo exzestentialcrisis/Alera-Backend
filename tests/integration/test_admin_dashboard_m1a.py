@@ -86,9 +86,22 @@ def scope(db_session):
                 other_admin=other_admin)
 
 
+def web_admin_session(app, admin, household):
+    signed = request(app, "POST", "/api/v1/auth/admin/login",
+                     json={"email": admin.email, "password": "admin-password"})
+    assert signed.status_code == 200
+    selected = request(
+        app, "POST", "/api/v1/auth/admin/select-household",
+        headers={"Authorization": f"Bearer {signed.json()['selection_token']}"},
+        json={"household_id": str(household.household_id)},
+    )
+    assert selected.status_code == 200
+    return selected
+
+
 def test_list_and_switch_two_owned_households(api_app, scope):
     admin, first, second = (scope[key] for key in ("admin", "first", "second"))
-    sign_in = login(api_app, first.household_code, admin.email, "admin-password")
+    sign_in = web_admin_session(api_app, admin, first)
     assert sign_in.status_code == 200
     original = {"Authorization": f"Bearer {sign_in.json()['access_token']}"}
     listing = request(api_app, "GET", HOUSEHOLDS, headers=original)
@@ -323,7 +336,7 @@ def test_legacy_admin_only_household_requires_separate_operational_identity(api_
     db_session.add(legacy)
     db_session.commit()
     old_auth = headers(admin, household)
-    response = login(api_app, household.household_code, admin.email, "admin-password")
+    response = web_admin_session(api_app, admin, household)
     assert response.status_code == 200
     assert response.json()["actor"]["role"] == "CARE_ADMIN"
     new_auth = {"Authorization": f"Bearer {response.json()['access_token']}"}

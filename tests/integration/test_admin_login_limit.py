@@ -315,7 +315,7 @@ def test_missing_key_fails_closed_and_validation_contract_is_unchanged(
 
 
 def test_exhausted_admin_budget_does_not_affect_mobile_auth(
-    api_app, db_session, scope, integration_engine
+    api_app, db_session, scope, integration_engine, monkeypatch
 ):
     configure(api_app, admin_login_service_limit=1)
     caregiver = scope["caregiver"]
@@ -328,6 +328,22 @@ def test_exhausted_admin_budget_does_not_affect_mobile_auth(
     assert login(api_app, scope["first"].household_code, caregiver.email, "mobile-password").status_code == 200
     patient = request(api_app, "POST", "/api/v1/auth/patient/access", json={"access_code": readable})
     assert patient.status_code == 200
-    # Legacy CARE_ADMIN mobile login with household code is explicitly out of scope.
-    assert login(api_app, scope["first"].household_code, scope["admin"].email, "admin-password").status_code == 200
+    # The alternate endpoint cannot verify an admin password or issue a token
+    # even when the web budget is exhausted.
+    from app.auth import service
+
+    def unexpected(*args, **kwargs):
+        pytest.fail("Retired admin login must not verify passwords or issue tokens")
+
+    monkeypatch.setattr(service, "verify_password", unexpected)
+    monkeypatch.setattr(service, "create_access_token", unexpected)
+    for password in ("admin-password", "wrong-password"):
+        denied = login(api_app, scope["first"].household_code, scope["admin"].email, password)
+        assert denied.status_code == 401
+        assert denied.json() == {"detail": "Invalid household code, email, or password."}
+        assert denied.headers["cache-control"] == "no-store"
+        assert denied.headers["www-authenticate"] == "Bearer"
     assert rows(integration_engine)["service"].attempts == 1
+    assert_limited(authenticate(api_app, scope["admin"].email), 60)
+    expire(integration_engine, "service")
+    assert authenticate(api_app, scope["admin"].email).status_code == 200

@@ -50,13 +50,19 @@ def authenticate_caregiver(
         func.lower(User.email) == credentials.email.strip().lower()
     ).limit(2)).all()
     user = users[0] if len(users) == 1 else None
-    if household is None or user is None or user.role not in {UserRole.CAREGIVER, UserRole.CARE_ADMIN}:
+    # Head caregivers authenticate only via the budgeted admin login.
+    # Reject all non-caregiver roles before membership or password checks.
+    if household is None or user is None or user.role is not UserRole.CAREGIVER:
         raise failure
     member = managed_membership(db, user.user_id)
     if member is not None:
         user = db.scalar(select(User).where(User.user_id == user.user_id)
                          .with_for_update().execution_options(populate_existing=True))
+        if user is None or user.role is not UserRole.CAREGIVER:
+            raise failure
         member = managed_membership(db, user.user_id, lock=True)
+        if member is None:
+            raise failure
         if member.setup_completed_at is None:
             return pending_login(db, user, household, member, credentials.password, settings)
         if not managed_operational(db, user, member, household.household_id):
@@ -64,10 +70,7 @@ def authenticate_caregiver(
     if user.account_status is not AccountStatus.ACTIVE or not verify_password(credentials.password, user.password_hash):
         raise failure
 
-    if user.role is UserRole.CARE_ADMIN:
-        authorized = household.created_by_user_id == user.user_id
-    else:
-        authorized = member is not None or legacy_assigned(db, user.user_id, household.household_id)
+    authorized = member is not None or legacy_assigned(db, user.user_id, household.household_id)
     if not authorized:
         raise failure
 

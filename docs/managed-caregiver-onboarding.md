@@ -90,7 +90,7 @@ Broader IP/endpoint abuse limits remain release prerequisites.
 ## Flutter — mandatory setup
 
 POST /api/v1/auth/caregiver/login body unchanged (household_code/email/password).
-Existing normal caregiver/admin and patient response contracts unchanged.
+Existing normal caregiver and patient response contracts unchanged. M2H retires CARE_ADMIN password login via this endpoint; administrators use identity-first web login and selection.
 For eligible pending managed account, 200:
 - setup_required: true
 - bootstrap_token (NOT access_token), token_type: bearer, expires_at

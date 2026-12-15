@@ -10,13 +10,15 @@ from app.db.database import get_db
 from app.households.model import Household, HouseholdStatus
 from app.main import create_app
 from app.users.model import User, UserRole
+from app.household_access.model import CaregiverPatientAssignment
+from tests.integration.test_caregiver_auth import make_household as make_care_household, JWT_SECRET
 
 pytestmark = pytest.mark.integration
 
 
 @pytest.fixture()
 def api_app(db_session):
-    app = create_app(Settings(environment="testing", database_url=None))
+    app = create_app(Settings(environment="testing", database_url=None, alera_jwt_secret=JWT_SECRET))
 
     async def override_db():
         yield db_session
@@ -109,7 +111,15 @@ def test_unknown_and_malformed_codes_use_generic_404(api_app, submitted):
 
 
 def test_validation_does_not_replace_caregiver_login_checks(api_app, db_session):
-    owner, household = make_household(db_session)
+    owner, household, patient, _ = make_care_household(db_session, "Maple Home", "4V8F-29HC")
+    caregiver = User(full_name="Assigned caregiver", email="caregiver@example.invalid",
+                     role=UserRole.CAREGIVER, password_hash=hash_password("correct-password"))
+    db_session.add(caregiver)
+    db_session.flush()
+    db_session.add(CaregiverPatientAssignment(caregiver_user_id=caregiver.user_id,
+                                              patient_id=patient.patient_id,
+                                              assigned_by_user_id=owner.user_id))
+    db_session.commit()
     validation = post(
         api_app,
         "/api/v1/auth/household/validate",
@@ -120,7 +130,7 @@ def test_validation_does_not_replace_caregiver_login_checks(api_app, db_session)
         "/api/v1/auth/caregiver/login",
         {
             "household_code": "4V8F29HC",
-            "email": owner.email,
+            "email": caregiver.email,
             "password": "wrong-password",
         },
     )
@@ -131,6 +141,11 @@ def test_validation_does_not_replace_caregiver_login_checks(api_app, db_session)
         "detail": "Invalid household code, email, or password."
     }
 
+    valid_login = post(api_app, "/api/v1/auth/caregiver/login", {
+        "household_code": "4V8F29HC", "email": caregiver.email, "password": "correct-password",
+    })
+    assert valid_login.status_code == 200
+
     household.household_status = HouseholdStatus.INACTIVE
     db_session.commit()
     unavailable_login = post(
@@ -138,7 +153,7 @@ def test_validation_does_not_replace_caregiver_login_checks(api_app, db_session)
         "/api/v1/auth/caregiver/login",
         {
             "household_code": "4V8F29HC",
-            "email": owner.email,
+            "email": caregiver.email,
             "password": "correct-password",
         },
     )

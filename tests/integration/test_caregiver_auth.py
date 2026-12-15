@@ -175,17 +175,39 @@ def test_login_rejects_bad_password_wrong_household_and_inactive_assignment(
     ).status_code == 401
 
 
-def test_care_admin_only_logs_into_owned_household(api_app, db_session):
-    admin, household, _, _ = make_household(db_session, "Home", "AAAA-BBBB")
+@pytest.mark.parametrize("password", ["admin-password", "wrong-password"])
+def test_care_admin_legacy_login_denied_before_password_verification(
+    api_app, db_session, monkeypatch, password
+):
+    from app.auth import service, caregiver_setup
+
+    admin, household, patient, _ = make_household(db_session, "Home", "AAAA-BBBB")
     _, other_household, _, _ = make_household(db_session, "Other", "CCCC-DDDD")
+    # A legacy assignment must not reinstate the retired admin login path.
+    db_session.add(CaregiverPatientAssignment(
+        caregiver_user_id=admin.user_id, patient_id=patient.patient_id,
+        assigned_by_user_id=admin.user_id,
+    ))
     db_session.commit()
 
-    own = login(api_app, household.household_code, admin.email, "admin-password")
-    assert own.status_code == 200
-    assert own.json()["actor"]["role"] == "CARE_ADMIN"
-    assert login(
-        api_app, other_household.household_code, admin.email, "admin-password"
-    ).status_code == 401
+    def unexpected(*args, **kwargs):
+        pytest.fail("Retired admin login must not verify passwords or issue credentials")
+
+    monkeypatch.setattr(service, "verify_password", unexpected)
+    monkeypatch.setattr(service, "create_access_token", unexpected)
+    monkeypatch.setattr(caregiver_setup, "verify_password", unexpected)
+    monkeypatch.setattr(caregiver_setup, "create_bootstrap", unexpected)
+    for code, email in (
+        (household.household_code, admin.email),
+        (household.household_code, " " + admin.email.upper() + " "),
+        (other_household.household_code, admin.email),
+        (household.household_code, "unknown@example.invalid"),
+    ):
+        response = login(api_app, code, email, password)
+        assert response.status_code == 401
+        assert response.json() == {"detail": "Invalid household code, email, or password."}
+        assert response.headers["www-authenticate"] == "Bearer"
+        assert response.headers["cache-control"] == "no-store"
 
 
 @pytest.mark.parametrize(
@@ -194,11 +216,21 @@ def test_care_admin_only_logs_into_owned_household(api_app, db_session):
 def test_disabled_and_archived_users_are_rejected(
     api_app, db_session, account_status
 ):
-    admin, household, _, _ = make_household(db_session, "Home", "AAAA-BBBB")
-    admin.account_status = account_status
+    admin, household, patient, _ = make_household(db_session, "Home", "AAAA-BBBB")
+    caregiver = User(
+        full_name="Disabled caregiver", email="disabled@example.invalid",
+        role=UserRole.CAREGIVER, password_hash=hash_password("caregiver-password"),
+        account_status=account_status,
+    )
+    db_session.add(caregiver)
+    db_session.flush()
+    db_session.add(CaregiverPatientAssignment(
+        caregiver_user_id=caregiver.user_id, patient_id=patient.patient_id,
+        assigned_by_user_id=admin.user_id,
+    ))
     db_session.commit()
     assert login(
-        api_app, household.household_code, admin.email, "admin-password"
+        api_app, household.household_code, caregiver.email, "caregiver-password"
     ).status_code == 401
 
 
