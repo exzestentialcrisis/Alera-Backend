@@ -3,6 +3,7 @@ import uuid
 from datetime import datetime
 
 from sqlalchemy import (
+    CheckConstraint,
     DateTime,
     Enum,
     ForeignKey,
@@ -30,6 +31,7 @@ class Household(Base):
     __tablename__ = "households"
     __table_args__ = (
         UniqueConstraint("household_code", name="uq_households_household_code"),
+        CheckConstraint("household_type IN ('PERSONAL', 'INSTITUTIONAL')", name="ck_households_type"),
     )
 
     household_id: Mapped[uuid.UUID] = mapped_column(
@@ -43,6 +45,9 @@ class Household(Base):
         ForeignKey("users.user_id"),
         nullable=False,
     )
+
+    # NULL is unresolved legacy classification, never inferred from ownership.
+    household_type: Mapped[str | None] = mapped_column(String(20), nullable=True)
 
     household_name: Mapped[str] = mapped_column(
         String(150),

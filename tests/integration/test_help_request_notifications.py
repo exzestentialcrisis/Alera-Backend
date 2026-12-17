@@ -92,15 +92,34 @@ def _message(post: Mock) -> dict:
     return post.call_args.kwargs["json"]["message"]
 
 
+@pytest.mark.parametrize("legacy_admin", [False, True], ids=["baseline", "assigned-admin-excluded"])
 def test_help_request_events_target_correct_devices_and_payloads(
     db_session,
     patient,
     monkeypatch,
+    legacy_admin,
 ):
     request, patient_name = _notification_context(
         db_session,
         patient,
     )
+
+    if legacy_admin:
+        household = db_session.get(Household, patient.household_id)
+        admin = db_session.get(User, household.created_by_user_id)
+        assert admin.role is UserRole.CARE_ADMIN
+        assert admin.account_status is AccountStatus.ACTIVE
+        db_session.add_all([
+            CaregiverPatientAssignment(
+                caregiver_user_id=admin.user_id, patient_id=patient.patient_id,
+                assigned_by_user_id=admin.user_id,
+            ),
+            CaregiverPushDevice(
+                user_id=admin.user_id, fcm_token="legacy-admin-help-device",
+                platform="ANDROID",
+            ),
+        ])
+        db_session.commit()
 
     monkeypatch.setattr(
         notification_service,

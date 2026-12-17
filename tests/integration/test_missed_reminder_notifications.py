@@ -100,8 +100,9 @@ def add_missed_candidate(db_session, patient, *, channel):
     return template, occurrence
 
 
+@pytest.mark.parametrize("legacy_admin", [False, True], ids=["baseline", "assigned-admin-excluded"])
 def test_missed_push_notifies_only_assigned_caregivers_after_commit_once(
-    db_session, patient, reminder_transport
+    db_session, patient, reminder_transport, legacy_admin
 ):
     add_caregiver_device(
         db_session, patient, token="assigned-reminder-device", assigned=True
@@ -109,6 +110,21 @@ def test_missed_push_notifies_only_assigned_caregivers_after_commit_once(
     add_caregiver_device(
         db_session, patient, token="unassigned-reminder-device", assigned=False
     )
+    if legacy_admin:
+        household = db_session.get(Household, patient.household_id)
+        admin = db_session.get(User, household.created_by_user_id)
+        assert admin.role is UserRole.CARE_ADMIN
+        assert admin.account_status is AccountStatus.ACTIVE
+        db_session.add_all([
+            CaregiverPatientAssignment(
+                caregiver_user_id=admin.user_id, patient_id=patient.patient_id,
+                assigned_by_user_id=admin.user_id,
+            ),
+            CaregiverPushDevice(
+                user_id=admin.user_id, fcm_token="legacy-admin-reminder-device",
+                platform="ANDROID",
+            ),
+        ])
     template, occurrence = add_missed_candidate(
         db_session,
         patient,

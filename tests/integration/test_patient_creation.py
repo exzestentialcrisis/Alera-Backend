@@ -45,6 +45,15 @@ def test_create_and_later_enroll(api_app, db_session, role):
     actor = caregiver if role == "caregiver" else admin
     response = request(api_app, "POST", "/api/v1/patients",
                        headers=headers(actor, household), json={"full_name": " New Patient "})
+    if role == "admin":
+        # M1A is read-only; the old unassigned admin creation path is deferred.
+        assert response.status_code == 403
+        assert db_session.scalar(select(func.count()).select_from(ElderlyPatient)) == 1
+        assert db_session.scalar(select(func.count()).select_from(PatientAccessCode)) == 0
+        # Exercise the unchanged creation and enrollment workflow as caregiver.
+        actor = caregiver
+        response = request(api_app, "POST", "/api/v1/patients",
+                           headers=headers(actor, household), json={"full_name": " New Patient "})
     assert response.status_code == 201
     body = response.json()
     assert body["full_name"] == "New Patient"
@@ -61,13 +70,10 @@ def test_create_and_later_enroll(api_app, db_session, role):
     assert (patient.normal_hr_min, patient.normal_hr_max, patient.usual_spo2_min) == (60, 100, 95)
     assignment = db_session.scalar(select(CaregiverPatientAssignment).where(
         CaregiverPatientAssignment.patient_id == patient_id))
-    if role == "caregiver":
-        assert assignment.caregiver_user_id == caregiver.user_id
-        assert assignment.assigned_by_user_id == caregiver.user_id
-        assert assignment.unassigned_at is None
-        assert body["assignment"]["assignment_id"] == str(assignment.assignment_id)
-    else:
-        assert assignment is None and body["assignment"] is None
+    assert assignment.caregiver_user_id == caregiver.user_id
+    assert assignment.assigned_by_user_id == caregiver.user_id
+    assert assignment.unassigned_at is None
+    assert body["assignment"]["assignment_id"] == str(assignment.assignment_id)
     assert db_session.scalar(select(func.count()).select_from(PatientAccessCode)) == 0
 
     code = request(api_app, "POST", f"/api/v1/patients/{patient_id}/access-codes",
@@ -81,7 +87,7 @@ def test_create_and_later_enroll(api_app, db_session, role):
 
 
 def test_profile_persists_without_changing_thresholds(api_app, db_session):
-    admin, household, _, _, _ = fixture(db_session)
+    admin, household, caregiver, _, _ = fixture(db_session)
     payload = {
         "full_name": "Patient", "birthdate": "1950-01-02", "sex": "FEMALE",
         "phone_number": "09123456789", "address_or_room": "Room 2",
@@ -91,7 +97,7 @@ def test_profile_persists_without_changing_thresholds(api_app, db_session):
         "monitoring_notes": "Notes",
     }
     response = request(api_app, "POST", "/api/v1/patients",
-                       headers=headers(admin, household), json=payload)
+                       headers=headers(caregiver, household), json=payload)
     assert response.status_code == 201
     patient = db_session.get(ElderlyPatient, UUID(response.json()["patient_id"]))
     assert patient.health_notes == "Notes"

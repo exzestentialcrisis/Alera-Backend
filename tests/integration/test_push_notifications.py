@@ -18,6 +18,7 @@ from app.event_evaluations.model import EventEvaluation
 from app.health_events.schema import HealthEventCreate
 from app.health_events.service import create_health_event
 from app.household_access.model import CaregiverPatientAssignment
+from app.households.model import Household
 from app.main import create_app
 from app.notifications import events, service
 from app.notifications.fcm import FCMSender
@@ -206,8 +207,9 @@ def critical(db, payload):
     )
 
 
+@pytest.mark.parametrize("legacy_admin", [False, True], ids=["baseline", "assigned-admin-excluded"])
 def test_only_active_assigned_devices_and_exact_payload(
-    db_session, patient, event_payload, transport
+    db_session, patient, event_payload, transport, legacy_admin
 ):
     assigned = caregiver(db_session, patient)
     device(db_session, assigned, "assigned-one")
@@ -222,6 +224,17 @@ def test_only_active_assigned_devices_and_exact_payload(
     )
     assignment.unassigned_at = utc_now()
     device(db_session, former, "former")
+    if legacy_admin:
+        # Model a historical assignment and device predating role enforcement.
+        household = db_session.get(Household, patient.household_id)
+        admin = db_session.get(User, household.created_by_user_id)
+        assert admin.role is UserRole.CARE_ADMIN
+        assert admin.account_status is AccountStatus.ACTIVE
+        db_session.add(CaregiverPatientAssignment(
+            caregiver_user_id=admin.user_id, patient_id=patient.patient_id,
+            assigned_by_user_id=admin.user_id,
+        ))
+        device(db_session, admin, "legacy-admin-alert-device")
 
     def committed_response(*args, **kwargs):
         with Session(db_session.get_bind()) as independent:

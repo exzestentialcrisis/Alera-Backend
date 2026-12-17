@@ -2,7 +2,7 @@ name: Backend CI
 
 on:
   pull_request:
-    branches: [master]
+    branches: [master, feature/admin-dashboard-m1a, feature/admin-identity-first-login, feature/managed-caregiver-onboarding, release/m1-m2-consolidated]
   push:
     branches: [master]
   workflow_dispatch:
@@ -21,6 +21,7 @@ jobs:
     timeout-minutes: 20
     env:
       CI_POSTGRES_CONTAINER: alera-ci-postgres-${{ github.run_id }}-${{ github.run_attempt }}
+      ONBOARDING_EMAIL_ENABLED: "false"
       FCM_ENABLED: "false"
       SMS_ENABLED: "false"
       AI_INSIGHTS_ENABLED: "false"

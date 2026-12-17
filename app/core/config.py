@@ -1,6 +1,6 @@
 from functools import lru_cache
 
-from pydantic import SecretStr
+from pydantic import Field, SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -8,9 +8,17 @@ class Settings(BaseSettings):
     app_name: str = "Alera Backend API"
     app_version: str = "0.1.0"
     environment: str = "development"
+    allow_legacy_test_actor: bool = False
 
     database_url: str | None = None
     sql_echo: bool = False
+
+    # Dedicated send-only onboarding transport, never enabled implicitly.
+    onboarding_email_enabled: bool = False
+    gmail_client_id: SecretStr | None = None
+    gmail_client_secret: SecretStr | None = None
+    gmail_refresh_token: SecretStr | None = None
+    gmail_sender: str | None = None
 
     fcm_enabled: bool = False
     firebase_project_id: str | None = None
@@ -38,6 +46,12 @@ class Settings(BaseSettings):
 
     alera_jwt_secret: str | None = None
     alera_jwt_access_token_minutes: int = 60
+
+    # Admin identity-first login only. Always enforced; no disable switch.
+    admin_login_identity_limit: int = Field(default=5, ge=1, le=20)
+    admin_login_identity_window_seconds: int = Field(default=300, ge=60, le=900)
+    admin_login_service_limit: int = Field(default=30, ge=1, le=120)
+    admin_login_service_window_seconds: int = Field(default=60, ge=30, le=120)
 
     reminder_lifecycle_secret: SecretStr | None = None
 

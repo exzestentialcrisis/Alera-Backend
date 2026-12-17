@@ -103,8 +103,12 @@ and is safe to retry. Do not reuse `ALERA_JWT_SECRET` for this endpoint.
 
 ## Caregiver authentication and demo seed
 
-Caregivers and care admins authenticate within a household using
-`POST /api/v1/auth/caregiver/login`. Configure `ALERA_JWT_SECRET` with a long,
+Only caregivers authenticate within a household using
+`POST /api/v1/auth/caregiver/login`. CARE_ADMIN head caregivers use
+`POST /api/v1/auth/admin/login` and `/api/v1/auth/admin/select-household`;
+legacy admin password login is retired (generic 401 before password verification).
+See [M2H abuse protection](docs/admin-login-abuse-protection.md) for pilot limits
+and legacy token implications. Configure `ALERA_JWT_SECRET` with a long,
 random secret and set `ALERA_JWT_ACCESS_TOKEN_MINUTES` to the desired positive
 token lifetime.
 
@@ -121,7 +125,7 @@ An active, non-archived household returns only `{"valid":true,"household_name":"
 Unknown, inactive, or archived households share the same generic 404 response.
 This public endpoint neither authenticates a user nor issues a token, and caregiver
 login independently rechecks the household, credentials, account status, role,
-ownership or active assignment, and authorization. Submitted household codes are
+active managed membership or legacy active assignment, and authorization. Submitted household codes are
 not logged. The application has no rate-limit middleware, so deployments must
 apply rate limiting to this unauthenticated endpoint at the edge/API gateway.
 
@@ -202,8 +206,12 @@ curl -X POST http://localhost:8000/api/v1/alerts/ALERT_UUID/acknowledge \
   -d '{"note":"I am reviewing this alert."}'
 ```
 
-The temporary `X-Alera-Actor-Id` header remains only on the Phase 9A household
-access administration endpoints; it is not accepted as authority by alert routes.
+The legacy Phase 9A household assignment/unassignment endpoints using
+`X-Alera-Actor-Id` are fixture-only after Admin Dashboard M1A: both
+`environment=testing` and explicit `allow_legacy_test_actor=True` are required.
+Do not enable this identity mechanism in deployed services. It is not bearer
+authentication. Production assignment management is a separate milestone; see
+[the M1A compatibility review](docs/admin-dashboard-m1a.md#review-and-release-compatibility).
 
 Lifecycle transitions are `ACTIVE → ACKNOWLEDGED → RESOLVED`, with either
 `ACTIVE` or `ACKNOWLEDGED` also permitted to become `FALSE_ALARM`. Repeating an

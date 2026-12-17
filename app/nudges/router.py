@@ -3,7 +3,7 @@ from uuid import UUID
 from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy.orm import Session
 
-from app.auth.dependencies import get_current_actor
+from app.auth.dependencies import get_current_operational_actor
 from app.db.database import get_db
 from app.nudges.schema import PatientNudgeCreate, PatientNudgeRead
 from app.nudges.service import (
@@ -26,7 +26,7 @@ router = APIRouter(prefix="/api/v1/patients", tags=["Patient Nudges"])
 def send_nudge(
     patient_id: UUID,
     payload: PatientNudgeCreate,
-    actor: User = Depends(get_current_actor),
+    actor: User = Depends(get_current_operational_actor),
     db: Session = Depends(get_db),
 ):
     try:

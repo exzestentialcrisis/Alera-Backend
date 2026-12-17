@@ -13,7 +13,7 @@ from app.activity.service import (
     ActivityUpsertResult,
     upsert_activity_data,
 )
-from app.auth.dependencies import get_current_actor
+from app.auth.dependencies import get_current_operational_actor
 from app.db.database import get_db
 from app.users.model import User
 
@@ -96,7 +96,7 @@ def _response_payload(
 )
 def upsert_activity(
     payload: ActivityDataUpsert,
-    actor: User = Depends(get_current_actor),
+    actor: User = Depends(get_current_operational_actor),
     db: Session = Depends(get_db),
 ) -> ActivityDataResponse:
     try:

@@ -4,6 +4,7 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI
 
 from app.activity.router import router as activity_router
+from app.admin.router import router as admin_router
 from app.activity.runner import (
     inactivity_schedule_loop,
     stop_inactivity_task,
@@ -60,6 +61,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     application.include_router(ai_insight_router)
     application.include_router(household_access_router)
     application.include_router(auth_router)
+    application.include_router(admin_router)
     application.include_router(monitoring_device_router)
     application.include_router(devices_router)
     application.include_router(patient_router)

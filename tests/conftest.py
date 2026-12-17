@@ -74,6 +74,7 @@ def integration_engine(test_database_url: str) -> Generator[Engine, None, None]:
 @pytest.fixture()
 def db_session(integration_engine: Engine) -> Generator[Session, None, None]:
     table_names = [
+        "admin_login_budgets",
         "patient_nudges",
         "reminder_actions",
         "reminder_occurrences",
@@ -146,6 +147,7 @@ def event_payload(patient: ElderlyPatient) -> dict:
 @pytest.fixture(autouse=True)
 def disable_real_push_delivery(monkeypatch):
     # Tests explicitly inject mocked FCM transport/settings when exercising delivery.
+    monkeypatch.setenv("ONBOARDING_EMAIL_ENABLED", "false")
     monkeypatch.setenv("FCM_ENABLED", "false")
     monkeypatch.delenv("FIREBASE_SERVICE_ACCOUNT_JSON", raising=False)
     get_settings.cache_clear()

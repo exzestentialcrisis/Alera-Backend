@@ -5,7 +5,7 @@ from uuid import UUID
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy.orm import Session
 
-from app.auth.dependencies import get_current_actor
+from app.auth.dependencies import get_current_operational_actor
 from app.db.database import get_db
 from app.reminders.enums import (
     ReminderActionType,
@@ -83,7 +83,7 @@ async def get_reminders(
     ] = None,
     limit: Annotated[int, Query(ge=1, le=100)] = 20,
     offset: Annotated[int, Query(ge=0)] = 0,
-    actor: User = Depends(get_current_actor),
+    actor: User = Depends(get_current_operational_actor),
     db: Session = Depends(get_db),
 ):
     try:
@@ -119,7 +119,7 @@ async def get_reminders(
 @router.get("/{occurrence_id}", response_model=ReminderOccurrenceRead)
 async def get_reminder(
     occurrence_id: UUID,
-    actor: User = Depends(get_current_actor),
+    actor: User = Depends(get_current_operational_actor),
     db: Session = Depends(get_db),
 ):
     try:
@@ -137,7 +137,7 @@ async def get_reminder_actions(
     occurrence_id: UUID,
     limit: Annotated[int, Query(ge=1, le=100)] = 50,
     offset: Annotated[int, Query(ge=0)] = 0,
-    actor: User = Depends(get_current_actor),
+    actor: User = Depends(get_current_operational_actor),
     db: Session = Depends(get_db),
 ):
     try:
@@ -181,7 +181,7 @@ def _run_patient_action(db: Session, operation) -> dict:
 async def complete(
     occurrence_id: UUID,
     payload: ReminderCompleteRequest,
-    actor: User = Depends(get_current_actor),
+    actor: User = Depends(get_current_operational_actor),
     db: Session = Depends(get_db),
 ):
     return _run_patient_action(
@@ -200,7 +200,7 @@ async def complete(
 async def snooze(
     occurrence_id: UUID,
     payload: ReminderSnoozeRequest,
-    actor: User = Depends(get_current_actor),
+    actor: User = Depends(get_current_operational_actor),
     db: Session = Depends(get_db),
 ):
     return _run_patient_action(
@@ -222,7 +222,7 @@ async def snooze(
 async def complete_on_behalf(
     occurrence_id: UUID,
     payload: ReminderCaregiverCompleteRequest,
-    actor: User = Depends(get_current_actor),
+    actor: User = Depends(get_current_operational_actor),
     db: Session = Depends(get_db),
 ):
     return _run_caregiver_action(
@@ -241,7 +241,7 @@ async def complete_on_behalf(
 async def cancel(
     occurrence_id: UUID,
     payload: ReminderCancelRequest,
-    actor: User = Depends(get_current_actor),
+    actor: User = Depends(get_current_operational_actor),
     db: Session = Depends(get_db),
 ):
     return _run_caregiver_action(
@@ -264,7 +264,7 @@ def _run_caregiver_action(db: Session, operation) -> dict:
 async def add_note(
     occurrence_id: UUID,
     payload: ReminderCareNoteRequest,
-    actor: User = Depends(get_current_actor),
+    actor: User = Depends(get_current_operational_actor),
     db: Session = Depends(get_db),
 ):
     return _run_caregiver_action(
@@ -284,7 +284,7 @@ async def add_note(
 async def follow_up(
     occurrence_id: UUID,
     payload: ReminderCareNoteRequest,
-    actor: User = Depends(get_current_actor),
+    actor: User = Depends(get_current_operational_actor),
     db: Session = Depends(get_db),
 ):
     return _run_caregiver_action(
@@ -304,7 +304,7 @@ async def follow_up(
 async def mark_missed_handled(
     occurrence_id: UUID,
     payload: ReminderMissedHandledRequest,
-    actor: User = Depends(get_current_actor),
+    actor: User = Depends(get_current_operational_actor),
     db: Session = Depends(get_db),
 ):
     return _run_caregiver_action(
@@ -328,7 +328,7 @@ async def get_reminder_events(
     occurrence_id: UUID,
     limit: Annotated[int, Query(ge=1, le=100)] = 50,
     offset: Annotated[int, Query(ge=0)] = 0,
-    actor: User = Depends(get_current_actor),
+    actor: User = Depends(get_current_operational_actor),
     db: Session = Depends(get_db),
 ):
     try:

@@ -1,12 +1,29 @@
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Response, status
+from fastapi.security import HTTPAuthorizationCredentials
+from uuid import UUID
+from app.auth.dependencies import bearer_scheme, get_current_caregiver
+from app.auth.security import decode_access_token
+from app.auth.admin_router import _AdminAuthRoute
+from app.auth.caregiver_setup import complete_setup
+from app.household_access.membership import managed_membership, legacy_assigned, managed_operational
+from app.households.model import Household, HouseholdStatus
+from app.users.model import User
 from sqlalchemy.orm import Session
 
+from app.admin.dependencies import AdminContext, get_admin_context
+from app.admin.service import switch_household
+from app.auth.admin_router import router as admin_auth_router
 from app.auth.errors import AuthenticationError
 from app.auth.schema import (
+    ActorProfile,
+    CaregiverBootstrapResponse,
+    CaregiverSetupRequest,
+    CaregiverSetupResponse,
     CaregiverLoginRequest,
     CaregiverLoginResponse,
     HouseholdValidationRequest,
     HouseholdValidationResponse,
+    HouseholdSwitchRequest,
     PatientAccessRequest,
 )
 from app.auth.service import (
@@ -47,7 +64,10 @@ def validate_household(
     return result
 
 
-@router.post("/caregiver/login", response_model=CaregiverLoginResponse)
+caregiver_router = APIRouter(route_class=_AdminAuthRoute)
+
+
+@caregiver_router.post("/caregiver/login", response_model=CaregiverLoginResponse | CaregiverBootstrapResponse)
 def caregiver_login(
     payload: CaregiverLoginRequest,
     db: Session = Depends(get_db),
@@ -82,3 +102,61 @@ def patient_access(
     except Exception:
         db.rollback()
         raise
+
+
+@router.post("/household/switch", response_model=CaregiverLoginResponse)
+def household_switch(
+    payload: HouseholdSwitchRequest,
+    response: Response,
+    context: AdminContext = Depends(get_admin_context),
+    db: Session = Depends(get_db),
+    settings: Settings = Depends(get_settings),
+):
+    response.headers["Cache-Control"] = "no-store"
+    return switch_household(db, context.actor, payload.household_id, settings)
+
+
+router.include_router(admin_auth_router)
+
+
+@caregiver_router.post("/caregiver/setup", response_model=CaregiverSetupResponse)
+def finish_caregiver_setup(
+    payload: CaregiverSetupRequest,
+    credentials: HTTPAuthorizationCredentials | None = Depends(bearer_scheme),
+    db: Session = Depends(get_db),
+    settings: Settings = Depends(get_settings),
+):
+    if payload.new_password != payload.confirm_password or not payload.new_password.strip():
+        raise HTTPException(422, "Passwords must match and contain non-whitespace characters.")
+    try:
+        return complete_setup(db, credentials.credentials if credentials else "", payload.new_password, settings)
+    except AuthenticationError as exc:
+        db.rollback()
+        raise HTTPException(401, "Invalid or expired setup credential.", headers={"WWW-Authenticate": "Bearer"}) from exc
+    except ValueError:
+        db.rollback()
+        raise HTTPException(422, "Choose a different password.") from None
+
+
+@caregiver_router.get("/caregiver/session", response_model=ActorProfile)
+def caregiver_session(
+    actor: User = Depends(get_current_caregiver),
+    credentials: HTTPAuthorizationCredentials = Depends(bearer_scheme),
+    db: Session = Depends(get_db),
+    settings: Settings = Depends(get_settings),
+):
+    claims = decode_access_token(credentials.credentials, secret=settings.alera_jwt_secret or "")
+    household_id = UUID(claims["household_id"])
+    household = db.get(Household, household_id)
+    member = managed_membership(db, actor.user_id)
+    if (household is None or household.household_status is not HouseholdStatus.ACTIVE
+            or household.archived_at is not None
+            or (member is None and not legacy_assigned(db, actor.user_id, household_id))
+            or (member is not None and not managed_operational(db, actor, member, household_id))):
+        raise HTTPException(403, "Caregiver scope unavailable.")
+    return {"user_id": actor.user_id, "full_name": actor.full_name, "role": actor.role,
+            "household_id": household_id, "household_name": household.household_name,
+            "household_code": household.household_code, "patient_id": None}
+
+
+router.include_router(caregiver_router)

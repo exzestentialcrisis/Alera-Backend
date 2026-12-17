@@ -1,7 +1,7 @@
 import uuid
 from datetime import datetime
 
-from sqlalchemy import CheckConstraint, DateTime, ForeignKey, Index, String, text
+from sqlalchemy import Boolean, CheckConstraint, DateTime, ForeignKey, Index, Integer, String, UniqueConstraint, text
 from sqlalchemy.dialects.postgresql import UUID
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -32,6 +32,7 @@ class CaregiverPatientAssignment(Base):
                 "unassigned_at IS NULL AND assignment_role = 'BACKUP'"
             ),
         ),
+        UniqueConstraint("previous_assignment_id", name="uq_caregiver_assignment_previous"),
         CheckConstraint(
             "assignment_role IN ('PRIMARY', 'BACKUP')",
             name="ck_caregiver_patient_assignments_role",
@@ -63,6 +64,15 @@ class CaregiverPatientAssignment(Base):
     unassigned_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True), nullable=True
     )
+    # Populated only by atomic administrative transfers. Existing assignment
+    # rows remain intact, with no inferred history or rewritten attribution.
+    previous_assignment_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("caregiver_patient_assignments.assignment_id",
+                   name="fk_caregiver_assignment_previous"),
+        nullable=True,
+    )
+    transfer_reason: Mapped[str | None] = mapped_column(String(500), nullable=True)
 
 
 class PatientAccessCode(Base):
@@ -111,3 +121,29 @@ class PatientAccessCode(Base):
         if self.expires_at <= utc_now():
             return "EXPIRED"
         return "VALID"
+
+
+class ManagedCaregiverMembership(Base):
+    """Explicit single-household membership; legacy accounts have no row."""
+
+    __tablename__ = "managed_caregiver_memberships"
+    __table_args__ = (
+        Index("ix_managed_caregiver_household", "household_id"),
+        CheckConstraint("delivery_status IN ('SENT', 'FAILED')", name="ck_managed_delivery"),
+        CheckConstraint("failed_attempts >= 0", name="ck_managed_failed_attempts"),
+    )
+
+    user_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("users.user_id"), primary_key=True
+    )
+    household_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("households.household_id"), nullable=False
+    )
+    active: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True, server_default=text("true"))
+    credential_revision: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), default=uuid.uuid4, nullable=False)
+    setup_completed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    delivery_status: Mapped[str] = mapped_column(String(10), nullable=False)
+    last_delivery_attempt_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utc_now)
+    failed_attempts: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")
+    blocked_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utc_now)

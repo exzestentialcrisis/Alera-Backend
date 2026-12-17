@@ -30,6 +30,12 @@ def test_archive_preserves_patient_hides_reads_revokes_codes_and_allows_retry(
     db_session.commit()
     path = f"/api/v1/patients/{patient.patient_id}"
     auth = headers(scope[role], scope["household"])
+    if role == "admin":
+        assert request(caregiver_api_app, "POST", path + "/archive", headers=auth).status_code == 403
+        db_session.refresh(patient)
+        assert patient.archived_at is None
+        assert code.revoked_at is None
+        auth = headers(scope["first"], scope["household"])
     response = request(caregiver_api_app, "POST", path + "/archive", headers=auth)
     assert response.status_code == 200
     body = response.json()
@@ -41,12 +47,19 @@ def test_archive_preserves_patient_hides_reads_revokes_codes_and_allows_retry(
     assert code.revoked_at == patient.archived_at
     assert scope["first_assignment"].unassigned_at is None
     assert request(caregiver_api_app, "POST", path + "/archive", headers=auth).json() == body
-    for role in ("first", "second", "admin"):
+    for role in ("first", "second"):
         auth = headers(scope[role], scope["household"])
         assert request(caregiver_api_app, "GET", path, headers=auth).status_code == 404
         listing = request(caregiver_api_app, "GET", "/api/v1/patients", headers=auth)
         assert listing.status_code == 200
         assert listing.json()["items"] == []
+    admin_auth = headers(scope["admin"], scope["household"])
+    assert request(caregiver_api_app, "GET", path, headers=admin_auth).status_code == 403
+    archived = request(caregiver_api_app, "GET",
+                       f"/api/v1/admin/households/{scope['household'].household_id}/residents?archived=true",
+                       headers=admin_auth)
+    assert archived.status_code == 200
+    assert [row["patient_id"] for row in archived.json()["items"]] == [str(patient.patient_id)]
 
 
 def test_archive_outside_scope_or_missing_does_not_modify_patient(
