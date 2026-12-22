@@ -49,3 +49,7 @@ from app.admin.assignment_router import router as assignment_admin_router
 
 router.include_router(caregiver_admin_router)
 router.include_router(assignment_admin_router)
+
+from app.admin.overview_router import router as overview_admin_router
+
+router.include_router(overview_admin_router)
