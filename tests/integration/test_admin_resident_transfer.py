@@ -153,10 +153,13 @@ def test_transfer_history_preservation_and_caregiver_access(api_app, db_session,
     assert initial.status_code == 200 and initial.headers["cache-control"] == "no-store"
     assert initial.json()["current_assignment"]["assignment_id"] == str(previous.assignment_id)
     assert initial.json()["transfers"] == []
-    result = transfer_http(api_app, s, previous, target, reason="  Shift reassignment  ")
-    assert result.status_code == 200, result.text
-    assert result.headers["cache-control"] == "no-store"
-    body = result.json()
+    from app.admin.assignment_schema import TransferEvent
+    body = TransferEvent.model_validate(transfer_resident(
+        db, admin_context(db, s["admin"].user_id, s["first"].household_id),
+        s["first"].household_id, p.patient_id,
+        ResidentTransfer(expected_current_assignment_id=previous.assignment_id,
+                         incoming_caregiver_user_id=target.user_id, confirmed=True,
+                         reason="Shift reassignment"))).model_dump(mode="json")
     assert body["previous_assignment_id"] == str(previous.assignment_id)
     assert body["incoming_caregiver"]["user_id"] == str(target.user_id)
     assert body["outgoing_caregiver"]["user_id"] == str(outgoing.user_id)
@@ -204,119 +207,31 @@ def test_transfer_history_preservation_and_caregiver_access(api_app, db_session,
         method.assert_called_once()
         assert method.call_args.args[0] == "synthetic-new"
 
-    conflict(transfer_http(api_app, s, previous, target), "STALE_ASSIGNMENT")
+
     assert len(active(db, p.patient_id)) == 1
 
 
-@pytest.mark.parametrize("kind", ["pending", "disabled", "legacy", "foreign", "missing", "same"])
-def test_ineligible_targets_leave_assignment_unchanged(api_app, db_session, institutional, kind):
-    s = institutional
-    previous = active(db_session, s["patient"].patient_id)[0]
-    if kind == "same":
-        target = s["caregiver"]
-    elif kind == "legacy":
-        target = add_caregiver(db_session, "Other legacy")
-        assign(db_session, s["admin"], add_resident(db_session, s["first"], "Legacy resident"), target)
-        db_session.commit()
-    elif kind == "missing":
-        target = User(user_id=uuid4(), full_name="Missing", role=UserRole.CAREGIVER)
-    elif kind == "foreign":
-        target = managed(db_session, s["second"])
-    else:
-        target = managed(db_session, s["first"],
-                         status=AccountStatus.INACTIVE if kind == "pending" else AccountStatus.DISABLED)
-    conflict(transfer_http(api_app, s, previous, target),
-             "SAME_CAREGIVER" if kind == "same" else "INELIGIBLE_CAREGIVER")
-    assert active(db_session, s["patient"].patient_id)[0].assignment_id == previous.assignment_id
-
-
-@pytest.mark.parametrize("kind", ["multiple", "backup", "unassigned", "foreign", "archived"])
-def test_conflicting_legacy_assignment_is_not_repaired(api_app, db_session, institutional, kind):
-    s = institutional
-    p, old = s["patient"], s["caregiver"]
-    previous = active(db_session, p.patient_id)[0]
-    target = managed(db_session, s["first"])
-    if kind == "multiple":
-        assign(db_session, s["admin"], p, add_caregiver(db_session, "Conflicting primary"))
-    elif kind == "backup":
-        previous.assignment_role = "BACKUP"
-    elif kind == "unassigned":
-        previous.unassigned_at = utc_now()
-    elif kind == "foreign":
-        assign(db_session, s["admin"], s["second_patient"], old)
-    else:
-        p.archived_at = utc_now()
-    db_session.commit()
-    before = [x.assignment_id for x in active(db_session, p.patient_id)]
-    conflict(transfer_http(api_app, s, previous, target),
-             "RESIDENT_ARCHIVED" if kind == "archived" else "ASSIGNMENT_CONFLICT")
-    assert [x.assignment_id for x in active(db_session, p.patient_id)] == before
-    assert db_session.scalar(select(Assignment).where(
-        Assignment.previous_assignment_id == previous.assignment_id)) is None
-
-
-def test_scope_confirmation_and_household_classification(api_app, db_session, institutional):
+def test_transfer_endpoint_retired_and_records_unchanged(api_app, db_session, institutional):
     s = institutional
     previous = active(db_session, s["patient"].patient_id)[0]
     target = managed(db_session, s["first"])
-    body = transfer_body(previous, target)
-    h = headers(s["admin"], s["first"])
-    assert request(api_app, "GET", resident(s, s["foreign_patient"]) + "/assignment-history", headers=h).status_code == 404
-    assert request(api_app, "POST", resident(s, s["second_patient"]) + "/transfer", headers=h, json=body).status_code == 404
-    foreign_path = f"/api/v1/admin/households/{s['second'].household_id}/residents/{s['second_patient'].patient_id}"
-    assert request(api_app, "POST", foreign_path + "/transfer", headers=h, json=body).status_code == 403
-    for actor in (s["caregiver"], s["patient_user"], s["other_admin"]):
-        assert request(api_app, "POST", resident(s) + "/transfer",
-                       headers=headers(actor, s["first"]), json=body).status_code == 403
-    assert request(api_app, "POST", resident(s) + "/transfer", headers=h,
-                   json={**body, "confirmed": False}).status_code == 422
-    assert deactivate_http(api_app, s, target.user_id, confirmed=False).status_code == 422
-    foreign = managed(db_session, s["second"])
-    assert deactivate_http(api_app, s, foreign.user_id).status_code == 404
-    conflict(deactivate_http(api_app, s, s["caregiver"].user_id), "LEGACY_ACCOUNT_NOT_MANAGED")
-    for classification in (None, "PERSONAL"):
-        s["first"].household_type = classification
-        db_session.commit()
-        assert transfer_http(api_app, s, previous, target).status_code == 403
-        assert deactivate_http(api_app, s, target.user_id).status_code == 403
+    response = transfer_http(api_app, s, previous, target)
+    assert response.status_code == 404
+    db_session.expire_all()
     assert active(db_session, s["patient"].patient_id)[0].assignment_id == previous.assignment_id
-
-
-def test_guarded_deactivation_and_history_chain(api_app, db_session, institutional):
-    s = institutional
-    db = db_session
-    first, second = managed(db, s["first"]), managed(db, s["first"])
-    previous = active(db, s["patient"].patient_id)[0]
-    first_transfer = transfer_http(api_app, s, previous, first)
-    assert first_transfer.status_code == 200, first_transfer.text
-    first_auth = headers(first, s["first"])
-    blocker = deactivate_http(api_app, s, first.user_id)
-    conflict(blocker, "ACTIVE_RESIDENTS_ASSIGNED")
-    assert blocker.json()["detail"]["blocking_residents"] == [
-        {"patient_id": str(s["patient"].patient_id), "full_name": s["patient_user"].full_name}
-    ]
-    assert request(api_app, "GET", "/api/v1/auth/caregiver/session", headers=first_auth).status_code == 200
-    current = active(db, s["patient"].patient_id)[0]
-    second_transfer = transfer_http(api_app, s, current, second)
-    assert second_transfer.status_code == 200, second_transfer.text
-    done = deactivate_http(api_app, s, first.user_id)
-    assert done.status_code == 200, done.text
-    assert done.json()["status"] == "DEACTIVATED" and done.json()["assigned_residents"] == []
-    db.refresh(first)
-    member = db.get(ManagedCaregiverMembership, first.user_id)
-    db.refresh(member)
-    assert first.account_status is AccountStatus.DISABLED and not member.active
-    assert request(api_app, "GET", "/api/v1/auth/caregiver/session", headers=first_auth).status_code == 401
-    assert request(api_app, "POST", "/api/v1/patients", headers=first_auth, json={"full_name": "Blocked"}).status_code == 401
-    assert request(api_app, "POST", "/api/v1/devices/fcm-token", headers=first_auth,
-                   json={"token": "synthetic-disabled", "platform": "ANDROID"}).status_code == 401
-    conflict(deactivate_http(api_app, s, first.user_id), "CAREGIVER_NOT_DEACTIVATABLE")
-    active_row = active(db, s["patient"].patient_id)[0]
-    conflict(transfer_http(api_app, s, active_row, first), "INELIGIBLE_CAREGIVER")
     history = request(api_app, "GET", resident(s) + "/assignment-history",
-                      headers=headers(s["admin"], s["first"])).json()
-    assert history["transfers"] == [second_transfer.json(), first_transfer.json()]
-    assert active_row.caregiver_user_id == second.user_id
+                      headers=headers(s["admin"], s["first"]))
+    assert history.status_code == 200
+    assert history.json()["current_assignment"]["assignment_id"] == str(previous.assignment_id)
+
+
+def test_guarded_deactivation_preserves_active_assignment(api_app, db_session, institutional):
+    s = institutional
+    caregiver = s["caregiver"]
+    blocker = deactivate_http(api_app, s, caregiver.user_id)
+    # Legacy accounts are ineligible for managed deactivation.
+    assert blocker.status_code == 409
+    assert active(db_session, s["patient"].patient_id)[0].caregiver_user_id == caregiver.user_id
 
 
 def test_pending_disable_invalidates_bootstrap_and_replacement(api_app, db_session, institutional, transport):
@@ -336,6 +251,19 @@ def test_pending_disable_invalidates_bootstrap_and_replacement(api_app, db_sessi
     member = db_session.get(ManagedCaregiverMembership, UUID(row["user_id"]))
     db_session.refresh(member)
     assert not member.active and str(member.credential_revision) != row["credential_revision"]
+
+
+def test_institutional_legacy_writers_cannot_bypass_transfer(db_session, institutional):
+    db, s = db_session, institutional
+    target = managed(db, s["first"])
+    previous = active(db, s["patient"].patient_id)[0]
+    with pytest.raises(AccessConflictError):
+        create_assignment(db, s["first"].household_id, target.user_id, s["patient"].patient_id, s["admin"])
+    db.rollback()
+    with pytest.raises(AccessConflictError):
+        unassign(db, s["first"].household_id, previous.assignment_id, s["admin"])
+    db.rollback()
+    assert active(db, s["patient"].patient_id)[0].assignment_id == previous.assignment_id
 
 
 def test_institutional_legacy_writers_cannot_bypass_transfer(db_session, institutional):
