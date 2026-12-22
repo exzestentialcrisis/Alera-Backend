@@ -153,13 +153,13 @@ def test_transfer_history_preservation_and_caregiver_access(api_app, db_session,
     assert initial.status_code == 200 and initial.headers["cache-control"] == "no-store"
     assert initial.json()["current_assignment"]["assignment_id"] == str(previous.assignment_id)
     assert initial.json()["transfers"] == []
-    from fastapi.encoders import jsonable_encoder
-    body = jsonable_encoder(transfer_resident(
+    from app.admin.assignment_schema import TransferEvent
+    body = TransferEvent.model_validate(transfer_resident(
         db, admin_context(db, s["admin"].user_id, s["first"].household_id),
         s["first"].household_id, p.patient_id,
         ResidentTransfer(expected_current_assignment_id=previous.assignment_id,
                          incoming_caregiver_user_id=target.user_id, confirmed=True,
-                         reason="Shift reassignment")))
+                         reason="Shift reassignment"))).model_dump(mode="json")
     assert body["previous_assignment_id"] == str(previous.assignment_id)
     assert body["incoming_caregiver"]["user_id"] == str(target.user_id)
     assert body["outgoing_caregiver"]["user_id"] == str(outgoing.user_id)
