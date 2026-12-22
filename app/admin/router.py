@@ -53,3 +53,7 @@ router.include_router(assignment_admin_router)
 from app.admin.overview_router import router as overview_admin_router
 
 router.include_router(overview_admin_router)
+
+from app.admin.metrics_router import router as metrics_admin_router
+
+router.include_router(metrics_admin_router)
