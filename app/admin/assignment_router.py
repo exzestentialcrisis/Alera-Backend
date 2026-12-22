@@ -4,10 +4,10 @@ from fastapi import APIRouter, Depends
 from sqlalchemy.orm import Session
 
 from app.admin.assignment_schema import (
-    CaregiverDeactivation, ResidentAssignmentHistory, ResidentTransfer, TransferEvent,
+    CaregiverDeactivation, ResidentAssignmentHistory,
 )
 from app.admin.assignment_service import (
-    deactivate_caregiver, read_assignment_history, transfer_resident,
+    deactivate_caregiver, read_assignment_history,
 )
 from app.admin.caregiver_schema import AdministrativeCaregiver
 from app.admin.dependencies import AdminContext, get_admin_context
@@ -25,16 +25,6 @@ def history(household_id: UUID, patient_id: UUID,
     finally:
         # This read holds a shared resident lock for a consistent snapshot.
         db.rollback()
-
-
-@router.post("/residents/{patient_id}/transfer", response_model=TransferEvent)
-def transfer(household_id: UUID, patient_id: UUID, payload: ResidentTransfer,
-             context: AdminContext = Depends(get_admin_context), db: Session = Depends(get_db)):
-    try:
-        return transfer_resident(db, context, household_id, patient_id, payload)
-    except Exception:
-        db.rollback()
-        raise
 
 
 @router.post("/caregivers/{user_id}/deactivate", response_model=AdministrativeCaregiver)
