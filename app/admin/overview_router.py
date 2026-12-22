@@ -4,6 +4,12 @@ from fastapi.security import HTTPAuthorizationCredentials
 from pydantic import BaseModel
 from sqlalchemy.orm import Session
 from uuid import UUID
+from datetime import timedelta
+from sqlalchemy import select, func
+from app.core.time import utc_now
+from app.patients.model import ElderlyPatient
+from app.alerts.model import Alert
+from app.alert_actions.model import AlertAction, AlertActionType
 
 from app.admin.service import list_households, resident_roster
 from app.auth.admin_router import _AdminAuthRoute
@@ -36,18 +42,7 @@ def overview_summary(
     db: Session = Depends(get_db),
     settings: Settings = Depends(get_settings),
 ):
-    # Only identity-selection credentials can authorize this cross-household read.
-    # Household access tokens are deliberately rejected by the separate decoder.
-    try:
-        user_id = decode_admin_selection_token(
-            credentials.credentials if credentials else "",
-            secret=settings.alera_jwt_secret or "",
-        )
-    except AuthenticationError as exc:
-        raise HTTPException(status_code=401, detail="Invalid selection credential.") from exc
-    actor = db.get(User, user_id, populate_existing=True)
-    if actor is None or actor.role is not UserRole.CARE_ADMIN or actor.account_status is not AccountStatus.ACTIVE:
-        raise HTTPException(status_code=403, detail="Administrative access required.")
+    actor = authorized_admin(credentials, db, settings)
     summaries = []
     for household in list_households(db, actor):
         counts = {"ASSIGNED": 0, "UNASSIGNED": 0, "CONFLICT": 0}
@@ -67,3 +62,67 @@ def overview_summary(
             unassigned=counts["UNASSIGNED"], conflicts=counts["CONFLICT"],
         ))
     return OverviewSummary(households=summaries)
+
+
+def authorized_admin(credentials, db, settings):
+    # Only identity-selection credentials can authorize this cross-household read.
+    # Household access tokens are deliberately rejected by the separate decoder.
+    try:
+        user_id = decode_admin_selection_token(
+            credentials.credentials if credentials else "",
+            secret=settings.alera_jwt_secret or "",
+        )
+    except AuthenticationError as exc:
+        raise HTTPException(status_code=401, detail="Invalid selection credential.") from exc
+    actor = db.get(User, user_id, populate_existing=True)
+    if actor is None or actor.role is not UserRole.CARE_ADMIN or actor.account_status is not AccountStatus.ACTIVE:
+        raise HTTPException(status_code=403, detail="Administrative access required.")
+    return actor
+
+
+class DailyActivity(BaseModel):
+    date: str
+    alerts: int
+    acknowledgments: int
+    resolutions: int
+
+
+class CareAnalytics(BaseModel):
+    days: list[DailyActivity]
+    window: str = "7 UTC calendar days including today"
+
+
+@router.get("/overview/care-activity", response_model=CareAnalytics)
+def care_activity(
+    credentials: HTTPAuthorizationCredentials | None = Depends(bearer_scheme),
+    db: Session = Depends(get_db),
+    settings: Settings = Depends(get_settings),
+):
+    actor = authorized_admin(credentials, db, settings)
+    household_ids = [h.household_id for h in list_households(db, actor)]
+    patients = select(ElderlyPatient.patient_id).where(
+        ElderlyPatient.household_id.in_(household_ids),
+        ElderlyPatient.archived_at.is_(None),
+    )
+    today = utc_now().date()
+    first = today - timedelta(days=6)
+    # UTC timestamps are grouped explicitly to avoid database session timezone dependence.
+    alert_day = func.date(func.timezone("UTC", Alert.detected_at))
+    action_day = func.date(func.timezone("UTC", AlertAction.performed_at))
+    alerts = dict(db.execute(select(alert_day, func.count()).where(
+        Alert.patient_id.in_(patients), alert_day >= first, alert_day <= today,
+    ).group_by(alert_day)).all())
+    actions = db.execute(select(action_day, AlertAction.action_type, func.count()).join(
+        Alert, Alert.alert_id == AlertAction.alert_id,
+    ).join(User, User.user_id == AlertAction.performed_by_user_id).where(
+            User.role == UserRole.CAREGIVER, Alert.patient_id.in_(patients), action_day >= first, action_day <= today,
+            AlertAction.performed_by_user_id.is_not(None),
+            AlertAction.action_type.in_([AlertActionType.ACKNOWLEDGE, AlertActionType.RESOLVE]),
+    ).group_by(action_day, AlertAction.action_type)).all()
+    counts = {(day, kind): count for day, kind, count in actions}
+    return CareAnalytics(days=[DailyActivity(
+        date=(day := first + timedelta(days=i)).isoformat(),
+        alerts=alerts.get(day, 0),
+        acknowledgments=counts.get((day, AlertActionType.ACKNOWLEDGE), 0),
+        resolutions=counts.get((day, AlertActionType.RESOLVE), 0),
+    ) for i in range(7)])
