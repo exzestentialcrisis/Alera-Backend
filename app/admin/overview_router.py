@@ -114,7 +114,8 @@ def care_activity(
     ).group_by(alert_day)).all())
     actions = db.execute(select(action_day, AlertAction.action_type, func.count()).join(
         Alert, Alert.alert_id == AlertAction.alert_id,
-    ).where(Alert.patient_id.in_(patients), action_day >= first, action_day <= today,
+    ).join(User, User.user_id == AlertAction.performed_by_user_id).where(
+            User.role == UserRole.CAREGIVER, Alert.patient_id.in_(patients), action_day >= first, action_day <= today,
             AlertAction.performed_by_user_id.is_not(None),
             AlertAction.action_type.in_([AlertActionType.ACKNOWLEDGE, AlertActionType.RESOLVE]),
     ).group_by(action_day, AlertAction.action_type)).all()
