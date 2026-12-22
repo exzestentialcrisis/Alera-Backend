@@ -400,3 +400,22 @@ def test_overview_rejects_household_tokens_and_missing_credentials(api_app, scop
     assert request(api_app, "GET", endpoint, headers={
         "Authorization": f"Bearer {selected.json()['access_token']}"
     }).status_code in (401, 403)
+
+
+def test_care_activity_is_scoped_and_requires_selection(api_app, scope):
+    signed = request(api_app, "POST", "/api/v1/auth/admin/login",
+                     json={"email": scope["admin"].email, "password": "admin-password"})
+    endpoint = "/api/v1/admin/overview/care-activity"
+    assert request(api_app, "GET", endpoint).status_code in (401, 403)
+    response = request(api_app, "GET", endpoint, headers={
+        "Authorization": f"Bearer {signed.json()['selection_token']}"
+    })
+    assert response.status_code == 200
+    assert response.headers["cache-control"] == "no-store"
+    days = response.json()["days"]
+    assert len(days) == 7
+    assert all(row["alerts"] == row["acknowledgments"] == row["resolutions"] == 0 for row in days)
+    selected = web_admin_session(api_app, scope["admin"], scope["first"])
+    assert request(api_app, "GET", endpoint, headers={
+        "Authorization": f"Bearer {selected.json()['access_token']}"
+    }).status_code in (401, 403)
