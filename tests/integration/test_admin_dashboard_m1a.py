@@ -377,3 +377,26 @@ def test_legacy_admin_only_household_requires_separate_operational_identity(api_
     assert listing["items"][0]["assignment_status"] == "ASSIGNED"
     assert listing["items"][0]["assigned_caregiver"]["user_id"] == str(caregiver.user_id)
     assert db_session.get(User, admin.user_id).role is UserRole.CARE_ADMIN
+
+
+def test_overview_summary_only_owned_active_households(api_app, scope):
+    signed = request(api_app, "POST", "/api/v1/auth/admin/login",
+                     json={"email": scope["admin"].email, "password": "admin-password"})
+    assert signed.status_code == 200
+    selection = {"Authorization": f"Bearer {signed.json()['selection_token']}"}
+    response = request(api_app, "GET", "/api/v1/admin/overview/summary", headers=selection)
+    assert response.status_code == 200
+    assert response.headers["cache-control"] == "no-store"
+    rows = {row["household_id"]: row for row in response.json()["households"]}
+    assert set(rows) == {str(scope["first"].household_id), str(scope["second"].household_id)}
+    assert rows[str(scope["first"].household_id)]["assigned"] == 1
+    assert rows[str(scope["second"].household_id)]["unassigned"] == 1
+
+
+def test_overview_rejects_household_tokens_and_missing_credentials(api_app, scope):
+    selected = web_admin_session(api_app, scope["admin"], scope["first"])
+    endpoint = "/api/v1/admin/overview/summary"
+    assert request(api_app, "GET", endpoint).status_code in (401, 403)
+    assert request(api_app, "GET", endpoint, headers={
+        "Authorization": f"Bearer {selected.json()['access_token']}"
+    }).status_code in (401, 403)
