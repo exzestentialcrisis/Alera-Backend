@@ -419,3 +419,23 @@ def test_care_activity_is_scoped_and_requires_selection(api_app, scope):
     assert request(api_app, "GET", endpoint, headers={
         "Authorization": f"Bearer {selected.json()['access_token']}"
     }).status_code in (401, 403)
+
+
+def test_dashboard_metrics_require_admin_selection(api_app, scope):
+    endpoint = "/api/v1/admin/overview/metrics"
+    assert request(api_app, "GET", endpoint).status_code in (401, 403)
+    signed = request(api_app, "POST", "/api/v1/auth/admin/login",
+                     json={"email": scope["admin"].email, "password": "admin-password"})
+    response = request(api_app, "GET", endpoint, headers={
+        "Authorization": f"Bearer {signed.json()['selection_token']}"
+    })
+    assert response.status_code == 200
+    assert response.headers["cache-control"] == "no-store"
+    data = response.json()
+    assert len(data["vitals"]) == 7
+    assert all(day["heart_rate"] is None and day["spo2"] is None for day in data["vitals"])
+    assert data["urgent_alerts"] == 0
+    selected = web_admin_session(api_app, scope["admin"], scope["first"])
+    assert request(api_app, "GET", endpoint, headers={
+        "Authorization": f"Bearer {selected.json()['access_token']}"
+    }).status_code in (401, 403)
