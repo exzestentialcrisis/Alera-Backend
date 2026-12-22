@@ -99,6 +99,118 @@ def conflict(response, code):
     assert response.json()["detail"]["code"] == code
 
 
+def test_transfer_history_preservation_and_caregiver_access(api_app, db_session, institutional, monkeypatch):
+    s = institutional
+    db = db_session
+    p, outgoing = s["patient"], s["caregiver"]
+    target = managed(db, s["first"])
+    previous = active(db, p.patient_id)[0]
+    original_assigned_at = previous.assigned_at
+    previous.relationship_label = "Staff"
+    p.nickname = "Fictional resident"
+    p.normal_hr_min = 55
+    now = utc_now()
+    code = PatientAccessCode(patient_id=p.patient_id, code_hash="synthetic-test-hash",
+                             created_by_user_id=outgoing.user_id, expires_at=now + timedelta(hours=1))
+    device = MonitoringDevice(patient_id=p.patient_id, device_type=MonitoringDeviceType.WATCH,
+                              connection_status=DeviceConnectionStatus.CONNECTED, battery_percent=73)
+    event = HealthEvent(patient_id=p.patient_id, metric_type=MetricType.HEART_RATE,
+                        numeric_value=110, metric_unit="bpm", recorded_at=now,
+                        validation_status=ValidationStatus.VALID_REALTIME)
+    alert = Alert(patient_id=p.patient_id, condition_key=ConditionKey.HR_HIGH,
+                  severity=EvaluationSeverity.WARNING, status=AlertStatus.ACKNOWLEDGED,
+                  detected_at=now, confirmed_at=now)
+    template = ReminderTemplate(patient_id=p.patient_id, created_by_user_id=outgoing.user_id,
+                                title="Fictional reminder", category=ReminderCategory.OTHER,
+                                start_date=now.date(), start_time=now.time(),
+                                timezone="Asia/Manila", notification_channels=ReminderNotificationChannel.PUSH)
+    help_request = HelpRequest(patient_id=p.patient_id, client_action_id=uuid4(),
+                               message="Synthetic request", status=HelpRequestStatus.PENDING)
+    db.add_all([code, device, event, alert, template, help_request])
+    db.flush()
+    action = AlertAction(alert_id=alert.alert_id, performed_by_user_id=outgoing.user_id,
+                         action_type=AlertActionType.ACKNOWLEDGE,
+                         previous_status=AlertStatus.ACTIVE, new_status=AlertStatus.ACKNOWLEDGED)
+    occurrence = ReminderOccurrence(reminder_template_id=template.reminder_template_id,
+                                    scheduled_at=now, due_at=now + timedelta(minutes=15),
+                                    status=ReminderOccurrenceStatus.MISSED)
+    db.add_all([action, occurrence,
+        CaregiverPushDevice(user_id=outgoing.user_id, fcm_token="synthetic-old", platform="ANDROID"),
+        CaregiverPushDevice(user_id=target.user_id, fcm_token="synthetic-new", platform="ANDROID")])
+    # Another same-household resident remains accessible to the outgoing caregiver.
+    other = add_resident(db, s["first"], "Other resident")
+    assign(db, s["admin"], other, outgoing)
+    db.commit()
+    old_auth, new_auth = headers(outgoing, s["first"]), headers(target, s["first"])
+    patient_path = f"/api/v1/patients/{p.patient_id}"
+    alert_path = f"/api/v1/alerts/{alert.alert_id}"
+    reminder_path = f"/api/v1/reminder-templates/{template.reminder_template_id}"
+    for url in (patient_path, alert_path, reminder_path):
+        assert request(api_app, "GET", url, headers=old_auth).status_code == 200
+        assert request(api_app, "GET", url, headers=new_auth).status_code in (403, 404)
+    admin_auth = headers(s["admin"], s["first"])
+    initial = request(api_app, "GET", resident(s) + "/assignment-history", headers=admin_auth)
+    assert initial.status_code == 200 and initial.headers["cache-control"] == "no-store"
+    assert initial.json()["current_assignment"]["assignment_id"] == str(previous.assignment_id)
+    assert initial.json()["transfers"] == []
+    from fastapi.encoders import jsonable_encoder
+    body = jsonable_encoder(transfer_resident(
+        db, admin_context(db, s["admin"].user_id, s["first"].household_id),
+        s["first"].household_id, p.patient_id,
+        ResidentTransfer(expected_current_assignment_id=previous.assignment_id,
+                         incoming_caregiver_user_id=target.user_id, confirmed=True,
+                         reason="Shift reassignment")))
+    assert body["previous_assignment_id"] == str(previous.assignment_id)
+    assert body["incoming_caregiver"]["user_id"] == str(target.user_id)
+    assert body["outgoing_caregiver"]["user_id"] == str(outgoing.user_id)
+    assert body["initiated_by"]["user_id"] == str(s["admin"].user_id)
+    assert body["reason"] == "Shift reassignment"
+    current = active(db, p.patient_id)
+    assert len(current) == 1 and current[0].caregiver_user_id == target.user_id
+    db.refresh(previous)
+    assert previous.unassigned_at == current[0].assigned_at
+    assert previous.assigned_at == original_assigned_at and previous.relationship_label == "Staff"
+    assert current[0].previous_assignment_id == previous.assignment_id
+    assert current[0].relationship_label is None
+    for row in (p, code, device, event, alert, action, template, occurrence, help_request):
+        db.refresh(row)
+    assert p.nickname == "Fictional resident" and p.normal_hr_min == 55
+    assert p.user_id == s["patient_user"].user_id
+    assert code.revoked_at is None and code.used_at is None and code.created_by_user_id == outgoing.user_id
+    assert device.connection_status is DeviceConnectionStatus.CONNECTED and device.battery_percent == 73
+    assert event.patient_id == p.patient_id and event.numeric_value == 110
+    assert alert.status is AlertStatus.ACKNOWLEDGED and action.performed_by_user_id == outgoing.user_id
+    assert template.created_by_user_id == outgoing.user_id and occurrence.status is ReminderOccurrenceStatus.MISSED
+    assert help_request.status is HelpRequestStatus.PENDING
+    for url in (patient_path, alert_path, reminder_path):
+        assert request(api_app, "GET", url, headers=old_auth).status_code in (403, 404)
+        assert request(api_app, "GET", url, headers=new_auth).status_code == 200
+    assert request(api_app, "GET", f"/api/v1/patients/{other.patient_id}", headers=old_auth).status_code == 200
+    assert request(api_app, "POST", patient_path + "/access-codes", headers=old_auth, json={}).status_code in (403, 404)
+    history = request(api_app, "GET", resident(s) + "/assignment-history", headers=admin_auth).json()
+    assert history["transfers"] == [body]
+    assert history["current_assignment"]["assignment_id"] == body["assignment_id"]
+
+    # Exercise the actual recipient-selection paths with synthetic transports.
+    sender = Mock(configured=True)
+    sender.send.return_value = False
+    sender.send_reminder.return_value = False
+    sender.send_help_request.return_value = False
+    for module in (alert_delivery, reminder_delivery, help_delivery):
+        monkeypatch.setattr(module, "FCMSender", lambda settings: sender)
+    monkeypatch.setattr(alert_delivery, "SemaphoreSMSSender", lambda settings: Mock(configured=False))
+    db.commit()
+    alert_delivery.deliver_alert_notifications(db.get_bind(), [(alert.alert_id, True)])
+    reminder_delivery.deliver_missed_reminder_notifications(db.get_bind(), [occurrence.reminder_occurrence_id])
+    help_delivery.deliver_help_request_notifications(db.get_bind(), [(help_request.help_request_id, "CREATED")])
+    for method in (sender.send, sender.send_reminder, sender.send_help_request):
+        method.assert_called_once()
+        assert method.call_args.args[0] == "synthetic-new"
+
+
+    assert len(active(db, p.patient_id)) == 1
+
+
 def test_transfer_endpoint_retired_and_records_unchanged(api_app, db_session, institutional):
     s = institutional
     previous = active(db_session, s["patient"].patient_id)[0]
@@ -139,6 +251,19 @@ def test_pending_disable_invalidates_bootstrap_and_replacement(api_app, db_sessi
     member = db_session.get(ManagedCaregiverMembership, UUID(row["user_id"]))
     db_session.refresh(member)
     assert not member.active and str(member.credential_revision) != row["credential_revision"]
+
+
+def test_institutional_legacy_writers_cannot_bypass_transfer(db_session, institutional):
+    db, s = db_session, institutional
+    target = managed(db, s["first"])
+    previous = active(db, s["patient"].patient_id)[0]
+    with pytest.raises(AccessConflictError):
+        create_assignment(db, s["first"].household_id, target.user_id, s["patient"].patient_id, s["admin"])
+    db.rollback()
+    with pytest.raises(AccessConflictError):
+        unassign(db, s["first"].household_id, previous.assignment_id, s["admin"])
+    db.rollback()
+    assert active(db, s["patient"].patient_id)[0].assignment_id == previous.assignment_id
 
 
 def test_institutional_legacy_writers_cannot_bypass_transfer(db_session, institutional):
