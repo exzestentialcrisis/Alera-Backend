@@ -439,3 +439,43 @@ def test_dashboard_metrics_require_admin_selection(api_app, scope):
     assert request(api_app, "GET", endpoint, headers={
         "Authorization": f"Bearer {selected.json()['access_token']}"
     }).status_code in (401, 403)
+
+
+def test_care_analytics_scopes_counts_and_first_caregiver_response(api_app, db_session, scope):
+    from app.alerts.model import Alert
+    from app.alert_actions.model import AlertAction, AlertActionType
+    from app.event_evaluations.model import ConditionKey, EvaluationSeverity
+
+    now = utc_now()
+    for patient, delay in ((scope["patient"], 30), (scope["foreign_patient"], 300)):
+        alert = Alert(patient_id=patient.patient_id, condition_key=ConditionKey.HR_HIGH,
+                      severity=EvaluationSeverity.CRITICAL, detected_at=now - timedelta(minutes=10),
+                      confirmed_at=now - timedelta(minutes=9))
+        db_session.add(alert)
+        db_session.flush()
+        for seconds in (delay, delay + 10):
+            db_session.add(AlertAction(alert_id=alert.alert_id,
+                performed_by_user_id=scope["caregiver"].user_id,
+                action_type=AlertActionType.ACKNOWLEDGE,
+                performed_at=alert.detected_at + timedelta(seconds=seconds)))
+    db_session.commit()
+    signed = request(api_app, "POST", "/api/v1/auth/admin/login",
+                     json={"email": scope["admin"].email, "password": "admin-password"})
+    auth = {"Authorization": f"Bearer {signed.json()['selection_token']}"}
+    endpoint = "/api/v1/admin/overview/care-analytics/"
+    assert request(api_app, "GET", endpoint + "7").status_code in (401, 403)
+    selected = web_admin_session(api_app, scope["admin"], scope["first"])
+    assert request(api_app, "GET", endpoint + "7", headers={
+        "Authorization": f"Bearer {selected.json()['access_token']}"
+    }).status_code in (401, 403)
+    assert request(api_app, "GET", endpoint + "8", headers=auth).status_code == 422
+    for window in (1, 7, 30, 90):
+        response = request(api_app, "GET", endpoint + str(window), headers=auth)
+        assert response.status_code == 200
+        assert response.headers["cache-control"] == "no-store"
+        data = response.json()
+        assert len(data["days"]) == window
+        assert data["open_alerts"]["CRITICAL"] == 1
+        assert sum(d["alerts"] for d in data["days"]) == 1
+        assert sum(d["acknowledgments"] for d in data["days"]) == 2
+        assert [d["median_ack_seconds"] for d in data["days"] if d["median_ack_seconds"] is not None] == [30.0]
