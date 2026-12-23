@@ -441,12 +441,13 @@ def test_dashboard_metrics_require_admin_selection(api_app, scope):
     }).status_code in (401, 403)
 
 
-def test_care_analytics_scopes_counts_and_first_caregiver_response(api_app, db_session, scope):
+def test_care_analytics_scopes_counts_and_first_caregiver_response(api_app, db_session, scope, monkeypatch):
     from app.alerts.model import Alert
     from app.alert_actions.model import AlertAction, AlertActionType
     from app.event_evaluations.model import ConditionKey, EvaluationSeverity
 
-    now = utc_now()
+    now = utc_now().replace(hour=12, minute=0, second=0, microsecond=0)
+    monkeypatch.setattr("app.admin.overview_router.utc_now", lambda: now)
     for patient, delay in ((scope["patient"], 30), (scope["foreign_patient"], 300)):
         alert = Alert(patient_id=patient.patient_id, condition_key=ConditionKey.HR_HIGH,
                       severity=EvaluationSeverity.CRITICAL, detected_at=now - timedelta(minutes=10),
