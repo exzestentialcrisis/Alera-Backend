@@ -463,7 +463,7 @@ def test_care_analytics_scopes_counts_and_first_caregiver_response(api_app, db_s
     signed = request(api_app, "POST", "/api/v1/auth/admin/login",
                      json={"email": scope["admin"].email, "password": "admin-password"})
     auth = {"Authorization": f"Bearer {signed.json()['selection_token']}"}
-    endpoint = "/api/v1/admin/overview/care-analytics/"
+    endpoint = "/api/v1/admin/overview/care-analytics-"
     assert request(api_app, "GET", endpoint + "7").status_code in (401, 403)
     selected = web_admin_session(api_app, scope["admin"], scope["first"])
     assert request(api_app, "GET", endpoint + "7", headers={
