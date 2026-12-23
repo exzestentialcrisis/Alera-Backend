@@ -217,7 +217,9 @@ def test_concurrent_requests_across_independent_apps_and_sessions(
     with ThreadPoolExecutor(max_workers=count) as executor:
         responses = list(executor.map(attempt, range(count)))
     admitted = 2 if shared_identity else 3
-    assert sorted(r.status_code for r in responses) == [401] * admitted + [429] * (count - admitted)
+    assert sorted(r.status_code for r in responses) == [401] * admitted + [429] * (count - admitted), [
+        (r.status_code, r.text) for r in responses
+    ]
     assert len(calls) == admitted
     for response in responses:
         if response.status_code == 429:
