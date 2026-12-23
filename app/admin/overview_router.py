@@ -4,11 +4,12 @@ from fastapi.security import HTTPAuthorizationCredentials
 from pydantic import BaseModel
 from sqlalchemy.orm import Session
 from uuid import UUID
-from datetime import timedelta
+from datetime import timedelta, timezone
+from statistics import median
 from sqlalchemy import select, func
 from app.core.time import utc_now
 from app.patients.model import ElderlyPatient
-from app.alerts.model import Alert
+from app.alerts.model import Alert, AlertStatus
 from app.alert_actions.model import AlertAction, AlertActionType
 
 from app.admin.service import list_households, resident_roster
@@ -126,3 +127,85 @@ def care_activity(
         acknowledgments=counts.get((day, AlertActionType.ACKNOWLEDGE), 0),
         resolutions=counts.get((day, AlertActionType.RESOLVE), 0),
     ) for i in range(7)])
+
+
+class AnalyticsDay(BaseModel):
+    date: str
+    alerts: int
+    acknowledgments: int
+    resolutions: int
+    median_ack_seconds: float | None
+
+
+class CareAnalyticsWindow(BaseModel):
+    days: list[AnalyticsDay]
+    open_alerts: dict[str, int]
+
+
+@router.get("/overview/care-analytics-{window_days}", response_model=CareAnalyticsWindow)
+def care_analytics(
+    window_days: int,
+    credentials: HTTPAuthorizationCredentials | None = Depends(bearer_scheme),
+    db: Session = Depends(get_db),
+    settings: Settings = Depends(get_settings),
+):
+    """Daily activity and first caregiver acknowledgment latency for owned households."""
+    actor = authorized_admin(credentials, db, settings)
+    if window_days not in (1, 7, 30, 90):
+        raise HTTPException(status_code=422, detail="Unsupported analytics window.")
+    ids = [h.household_id for h in list_households(db, actor)]
+    patients = select(ElderlyPatient.patient_id).where(
+        ElderlyPatient.household_id.in_(ids), ElderlyPatient.archived_at.is_(None),
+    )
+    now = utc_now()
+    first = now.date() - timedelta(days=window_days - 1)
+    start = now.replace(hour=0, minute=0, second=0, microsecond=0) - timedelta(days=window_days - 1)
+    alert_day = func.date(func.timezone("UTC", Alert.detected_at))
+    action_day = func.date(func.timezone("UTC", AlertAction.performed_at))
+    alerts = dict(db.execute(select(alert_day, func.count()).where(
+        Alert.patient_id.in_(patients), Alert.detected_at >= start, Alert.detected_at <= now,
+    ).group_by(alert_day)).all())
+    actions = db.execute(select(action_day, AlertAction.action_type, func.count()).join(
+        Alert, Alert.alert_id == AlertAction.alert_id,
+    ).join(User, User.user_id == AlertAction.performed_by_user_id).where(
+        Alert.patient_id.in_(patients), User.role == UserRole.CAREGIVER,
+        AlertAction.performed_at >= start, AlertAction.performed_at <= now,
+        AlertAction.action_type.in_([AlertActionType.ACKNOWLEDGE, AlertActionType.RESOLVE]),
+    ).group_by(action_day, AlertAction.action_type)).all()
+    counts = {(day, kind): count for day, kind, count in actions}
+    # Find the first caregiver acknowledgment across the alert's full history.
+    first_ack = select(
+        AlertAction.alert_id, func.min(AlertAction.performed_at).label("at"),
+    ).join(User, User.user_id == AlertAction.performed_by_user_id).join(
+        Alert, Alert.alert_id == AlertAction.alert_id,
+    ).where(
+        Alert.patient_id.in_(patients), User.role == UserRole.CAREGIVER,
+        AlertAction.action_type == AlertActionType.ACKNOWLEDGE,
+    ).group_by(AlertAction.alert_id).subquery()
+    responses = db.execute(select(Alert.detected_at, first_ack.c.at).join(
+        first_ack, first_ack.c.alert_id == Alert.alert_id,
+    ).where(Alert.patient_id.in_(patients), first_ack.c.at >= start, first_ack.c.at <= now)).all()
+    seconds_by_day = {}
+    for detected, acknowledged in responses:
+        seconds = (acknowledged - detected).total_seconds()
+        if seconds >= 0:
+            day = acknowledged.astimezone(timezone.utc).date()
+            seconds_by_day.setdefault(day, []).append(seconds)
+    from app.event_evaluations.model import EvaluationSeverity
+    open_alerts = {severity.value: 0 for severity in EvaluationSeverity}
+    for severity, count in db.execute(select(Alert.severity, func.count()).where(
+        Alert.patient_id.in_(patients),
+        Alert.status.in_([AlertStatus.ACTIVE, AlertStatus.ACKNOWLEDGED]),
+    ).group_by(Alert.severity)).all():
+        open_alerts[severity.value] = count
+    days = []
+    for i in range(window_days):
+        day = first + timedelta(days=i)
+        seconds = seconds_by_day.get(day, [])
+        days.append(AnalyticsDay(
+            date=day.isoformat(), alerts=alerts.get(day, 0),
+            acknowledgments=counts.get((day, AlertActionType.ACKNOWLEDGE), 0),
+            resolutions=counts.get((day, AlertActionType.RESOLVE), 0),
+            median_ack_seconds=median(seconds) if seconds else None,
+        ))
+    return CareAnalyticsWindow(days=days, open_alerts=open_alerts)
