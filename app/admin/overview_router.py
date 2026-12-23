@@ -6,7 +6,6 @@ from sqlalchemy.orm import Session
 from uuid import UUID
 from datetime import timedelta, timezone
 from statistics import median
-from typing import Literal
 from sqlalchemy import select, func
 from app.core.time import utc_now
 from app.patients.model import ElderlyPatient
@@ -145,13 +144,15 @@ class CareAnalyticsWindow(BaseModel):
 
 @router.get("/overview/care-analytics/{window_days}", response_model=CareAnalyticsWindow)
 def care_analytics(
-    window_days: Literal[1, 7, 30, 90],
+    window_days: int,
     credentials: HTTPAuthorizationCredentials | None = Depends(bearer_scheme),
     db: Session = Depends(get_db),
     settings: Settings = Depends(get_settings),
 ):
     """Daily activity and first caregiver acknowledgment latency for owned households."""
     actor = authorized_admin(credentials, db, settings)
+    if window_days not in (1, 7, 30, 90):
+        raise HTTPException(status_code=422, detail="Unsupported analytics window.")
     ids = [h.household_id for h in list_households(db, actor)]
     patients = select(ElderlyPatient.patient_id).where(
         ElderlyPatient.household_id.in_(ids), ElderlyPatient.archived_at.is_(None),
