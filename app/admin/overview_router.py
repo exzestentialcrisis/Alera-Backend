@@ -142,7 +142,7 @@ class CareAnalyticsWindow(BaseModel):
     open_alerts: dict[str, int]
 
 
-@router.get("/overview/care-analytics/{window_days}", response_model=CareAnalyticsWindow)
+@router.get("/overview/care-analytics-{window_days}", response_model=CareAnalyticsWindow)
 def care_analytics(
     window_days: int,
     credentials: HTTPAuthorizationCredentials | None = Depends(bearer_scheme),
